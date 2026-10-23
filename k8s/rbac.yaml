@@ -1,0 +1,59 @@
+# The Kubernetes permissions the pipeline needs, and who may approve it.
+#
+# argo-executor: Argo's wait container reports each step's outputs by writing
+# a WorkflowTaskResult, and it does so as the workflow's executor service
+# account, which pipeline-workflow.yaml sets to trainer. This Role grants
+# nothing else.
+#
+# workflow-approver: resuming the suspended `approve` step writes the Workflow
+# object. This Role grants that, and its only binding is to the group
+# fleetrb-approvers, so no service account in this tree can resume a
+# workflow. A cluster administrator, or a binding made outside this tree,
+# still can.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: argo-executor
+  namespace: fleetrb
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflowtaskresults"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: argo-executor
+  namespace: fleetrb
+subjects:
+  - kind: ServiceAccount
+    name: trainer
+    namespace: fleetrb
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: argo-executor
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: workflow-approver
+  namespace: fleetrb
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflows"]
+    verbs: ["get", "list", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: workflow-approver
+  namespace: fleetrb
+subjects:
+  - kind: Group
+    name: fleetrb-approvers
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: workflow-approver

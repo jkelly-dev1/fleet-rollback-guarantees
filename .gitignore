@@ -1,0 +1,34 @@
+# DEFAULT IS TO SHIP. Only what a clone can rebuild is excluded.
+#
+# DELIBERATELY TRACKED, and an edit that drops any of these has to argue with
+# this comment first:
+#   results/          the evidence. Every figure in README.md is read from it.
+#   terraform/        the stack, including modules/
+#   k8s/              the manifests
+#   tests/            the suite
+#   scripts/          the runners, the deriver and the mutation suite
+
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.DS_Store
+
+# Terraform working state. Provider binaries are hundreds of megabytes and a
+# clone rebuilds them with `terraform init`.
+#
+# THE LOCK FILE IS NOT WORKING STATE AND IS TRACKED. It is 2.5 KB of text
+# whose entire purpose is to pin the exact provider versions a later clone
+# resolves, which is the same property SECURITY.md's "Pinning, and what it is
+# for" section argues for actions and images. Ignoring it would make every
+# fresh clone and every CI run resolve the AWS provider afresh against
+# `~> 5.60`, so `terraform validate` would run against whatever is newest
+# rather than against a pinned stack.
+terraform/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+
+# the scratch tree scripts/run_all.py --check rebuilds into
+.results_rebuild*/

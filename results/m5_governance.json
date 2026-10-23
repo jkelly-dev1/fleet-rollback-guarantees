@@ -1,0 +1,126 @@
+{
+  "paths": [
+    {
+      "path": "promote, approved",
+      "version": "v1",
+      "registered": true,
+      "reaches_fleet": true,
+      "gate_enforced": true,
+      "audit_recorded": true,
+      "tamper_evident": true,
+      "truncation_evident": false,
+      "audit_entries": 3
+    },
+    {
+      "path": "promote, not approved",
+      "version": "v9",
+      "registered": true,
+      "reaches_fleet": false,
+      "gate_enforced": true,
+      "audit_recorded": false,
+      "tamper_evident": false,
+      "truncation_evident": false,
+      "audit_entries": 1
+    },
+    {
+      "path": "promote, lineage incomplete",
+      "version": "v8",
+      "registered": true,
+      "reaches_fleet": false,
+      "gate_enforced": true,
+      "audit_recorded": false,
+      "tamper_evident": true,
+      "truncation_evident": false,
+      "audit_entries": 2
+    },
+    {
+      "path": "rollback, deliberate bypass",
+      "version": "v1",
+      "registered": true,
+      "reaches_fleet": true,
+      "gate_enforced": false,
+      "audit_recorded": true,
+      "tamper_evident": true,
+      "truncation_evident": false,
+      "audit_entries": 7
+    },
+    {
+      "path": "rollback to an unregistered version",
+      "version": "v-unregistered",
+      "registered": false,
+      "reaches_fleet": true,
+      "gate_enforced": false,
+      "audit_recorded": true,
+      "tamper_evident": true,
+      "truncation_evident": false,
+      "audit_entries": 4
+    },
+    {
+      "path": "direct write to pointer",
+      "version": "v-unregistered",
+      "registered": false,
+      "reaches_fleet": true,
+      "gate_enforced": false,
+      "audit_recorded": true,
+      "tamper_evident": false,
+      "truncation_evident": false,
+      "audit_entries": 1
+    },
+    {
+      "path": "direct write, log not written",
+      "version": "v-unregistered",
+      "registered": false,
+      "reaches_fleet": true,
+      "gate_enforced": false,
+      "audit_recorded": false,
+      "tamper_evident": false,
+      "truncation_evident": false,
+      "audit_entries": 0
+    },
+    {
+      "path": "delete an audit entry",
+      "version": null,
+      "registered": false,
+      "reaches_fleet": false,
+      "gate_enforced": false,
+      "audit_recorded": false,
+      "tamper_evident": true,
+      "truncation_evident": false,
+      "chain_break_at_seq": 2
+    }
+  ],
+  "truncation": [
+    {
+      "entries": 1,
+      "interior_deletion_detected": null,
+      "tail_deletion_detected": false
+    },
+    {
+      "entries": 2,
+      "interior_deletion_detected": true,
+      "tail_deletion_detected": false
+    },
+    {
+      "entries": 3,
+      "interior_deletion_detected": true,
+      "tail_deletion_detected": false
+    },
+    {
+      "entries": 8,
+      "interior_deletion_detected": true,
+      "tail_deletion_detected": false
+    }
+  ],
+  "summary": {
+    "paths_enumerated": 8,
+    "paths_that_reach_the_fleet": 5,
+    "of_those_gate_enforced": 1,
+    "of_those_audit_recorded": 4,
+    "of_those_tamper_evident": 3,
+    "of_those_truncation_evident": 0,
+    "of_those_ungated_carrying_an_unregistered_version": 3,
+    "unregistered_version_can_reach_fleet": true,
+    "interior_deletion_detected": "3 of 3",
+    "tail_deletion_detected": "0 of 4"
+  }
+}

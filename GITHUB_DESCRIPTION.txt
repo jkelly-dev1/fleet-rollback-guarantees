@@ -1,0 +1,1 @@
+A model registry with a rollback button is not the same as being able to roll back. Measures the rollback window on a simulated warehouse robot fleet: five of eight paths reach a robot and four of those bypass the approval gate, and reverting took longer than detecting. Terraform and EKS scaffolding, validated but never applied.

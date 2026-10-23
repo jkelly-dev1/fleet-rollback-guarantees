@@ -1,0 +1,144 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least privilege for the workflow token, declared rather than inherited. With
+# no permissions key the token carries whatever the repository or organization
+# default grants, which is a property of a setting no reader of this file can
+# see. These jobs check out the tree and run Python over it; they write
+# nothing back, open no pull request and publish no package, so read access to
+# the contents is the whole of what they need.
+permissions:
+  contents: read
+
+# Every action is pinned to a commit SHA, with its version in a trailing
+# comment. A tag is a pointer its owner can move, so `@v7` names whatever that
+# repository decides it names on the day CI runs, and a retag runs with this
+# workflow's token. The comment is what a reader needs; the SHA is what the
+# runner resolves. The scanners in `scripts/` are pinned to image digests for
+# the same reason, so that a count in SECURITY.md is a number and not a date.
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    # At least twice the README's stated cost of the suite, the mutation
+    # sweep and the rebuild, which run here in series; a test holds that.
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      # pytest, and PyYAML for the two manifest checkers. Everything the
+      # measurements run is standard library, so a reader can recheck the
+      # arithmetic with an interpreter and this repository alone.
+      - name: install pytest and PyYAML
+        run: python -m pip install --disable-pip-version-check -q pytest==9.1.1 PyYAML==6.0.2
+
+      - name: tests
+        run: PYTHONPATH=. python -m pytest tests/ -q -rs
+
+      # A test that has never failed is a guess. This patches real code and
+      # requires the named test to go red, and it refuses to start if a target
+      # string has left a file or a named test has stopped collecting.
+      - name: mutation suite
+        run: python scripts/mutation_suite.py
+
+      # Rebuild every result from scratch, then require every figure in the
+      # README to be re-derivable from what was just written. A number that
+      # drifted out of a sentence goes red here.
+      - name: rebuild results and re-derive every figure
+        run: |
+          PYTHONPATH=. python scripts/run_all.py
+          python scripts/check_readme_numbers.py
+
+      # The manifests name container entrypoints. Nothing else in this
+      # repository reads them, and no test can: they describe a cluster that
+      # has never existed. This checks that every module they name either
+      # exists here or is declared as one that does not.
+      - name: the manifests agree with the tree
+        run: python scripts/check_k8s_commands.py
+
+      # Trivy catches a misconfiguration. This catches a configuration that
+      # is only wrong because SECURITY.md says it is, which is the class the
+      # scanner cannot reach. SECURITY.md carries the measurement.
+      - name: the infrastructure matches what the prose promises
+        run: python scripts/check_infra_claims.py
+
+      # Results are committed evidence. If a rebuild changes them, either the
+      # code moved or something is not deterministic, and both are failures.
+      # `git status --porcelain` reads untracked and deleted files as well as
+      # modified ones, so a results file the rebuild starts or stops
+      # producing is reported too.
+      - name: results are reproducible
+        run: |
+          dirty=$(git status --porcelain -- results/)
+          if [ -n "$dirty" ]; then
+            echo "results/ did not survive the rebuild:"
+            echo "$dirty"
+            exit 1
+          fi
+
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd  # v3.1.2
+        with:
+          terraform_version: 1.9.8
+
+      - name: fmt
+        run: terraform -chdir=terraform fmt -recursive -check -diff
+
+      # No credentials and no backend. This checks syntax, provider schema
+      # conformance and internal references. It does not talk to AWS and it is
+      # not evidence that the stack applies.
+      # -lockfile=readonly, as in scripts/tf_check.sh: without it `init`
+      # rewrites a lock that disagrees with the configuration instead of
+      # failing.
+      - name: init and validate
+        run: |
+          terraform -chdir=terraform init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=terraform validate
+
+      # fmt and validate pass on a stack that opens the cluster to the
+      # internet, because that is a correctly written resource; this step is
+      # the one that notices a misconfiguration. Pinned by digest, like every
+      # other image here.
+      # The floor is at MEDIUM and that is a measured choice. The clean tree
+      # has no MEDIUM finding, so the floor costs nothing and catches what CRITICAL,HIGH does not: a
+      # suspended bucket versioning (AWS-0090) and an unconfined seccomp
+      # profile (KSV-0104). LOW is not the floor because the clean tree trips
+      # there on the two findings SECURITY.md accepts.
+      # It is a second line of defense: it needs Docker, which a clone is not
+      # asked for. scripts/check_infra_claims.py, which needs python3 and
+      # PyYAML, is the gate a clone can run, and it covers what a scanner
+      # cannot see.
+      # The tree is mounted read-only; trivy only reads it.
+      - name: trivy, no critical, high or medium misconfiguration
+        run: |
+          docker run --rm -v "$PWD:/src:ro" \
+            aquasec/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 \
+            config /src --quiet --exit-code 1 --severity CRITICAL,HIGH,MEDIUM

@@ -1,0 +1,53 @@
+{
+  "serialize_places": 12,
+  "note": "Bit-identical means the serialized weights hash equal. The trainer is pure standard library, single threaded and seeded, so determinism is available and the question is entirely about what the record carries.",
+  "rows": [
+    {
+      "corrupt_fraction": 0.0,
+      "original_artifact_sha": "1dce75380335a189eedadfe6e43f8d8b95bc7373a6288302fd5e5295245c5de3",
+      "dataset_retained": {
+        "bit_identical": true,
+        "artifact_sha": "1dce75380335a189eedadfe6e43f8d8b95bc7373a6288302fd5e5295245c5de3"
+      },
+      "manifest_only": {
+        "bit_identical": true,
+        "artifact_sha": "1dce75380335a189eedadfe6e43f8d8b95bc7373a6288302fd5e5295245c5de3",
+        "manifest_mismatch_detected": false,
+        "person_recall_of_rebuild": 0.751121,
+        "person_recall_of_original": 0.751121,
+        "person_recall_delta": 0.0
+      },
+      "recipe_recorded": {
+        "bit_identical": true,
+        "artifact_sha": "1dce75380335a189eedadfe6e43f8d8b95bc7373a6288302fd5e5295245c5de3"
+      }
+    },
+    {
+      "corrupt_fraction": 0.4,
+      "original_artifact_sha": "ad87478d6a387d4b1c8d0737f1f96f2380dde86e5a3e3ea37e6a36ad557c65ba",
+      "dataset_retained": {
+        "bit_identical": true,
+        "artifact_sha": "ad87478d6a387d4b1c8d0737f1f96f2380dde86e5a3e3ea37e6a36ad557c65ba"
+      },
+      "manifest_only": {
+        "bit_identical": false,
+        "artifact_sha": "1dce75380335a189eedadfe6e43f8d8b95bc7373a6288302fd5e5295245c5de3",
+        "manifest_mismatch_detected": true,
+        "person_recall_of_rebuild": 0.751121,
+        "person_recall_of_original": 0.257848,
+        "person_recall_delta": 0.493273
+      },
+      "recipe_recorded": {
+        "bit_identical": true,
+        "artifact_sha": "ad87478d6a387d4b1c8d0737f1f96f2380dde86e5a3e3ea37e6a36ad557c65ba"
+      }
+    }
+  ],
+  "summary": {
+    "bit_identical_with_dataset_retained": true,
+    "bit_identical_from_recipe": true,
+    "bit_identical_from_manifest_only": false,
+    "manifest_mismatch_always_detected": true,
+    "manifest_mismatch_rows": 1
+  }
+}

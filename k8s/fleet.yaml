@@ -1,0 +1,64 @@
+# The fleet. Each pod is one robot: it polls the registry for the desired
+# version, replays its episode, and emits telemetry.
+#
+# No application code reads this file; check_infra_claims.py and
+# check_k8s_commands.py do. The fleet sizes M2 measures are set in
+# experiments/m2_monitoring.py and this manifest describes a cluster that has
+# never existed, so changing the replica count here changes a cost and not a
+# published figure. The replica count is one of the fleet sizes M2 publishes,
+# so the illustration answers to the measurement rather than merely sitting
+# beside it, and check_infra_claims.py fails if it drifts.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fleet
+  namespace: fleetrb
+spec:
+  replicas: 8
+  selector:
+    matchLabels:
+      app: robot
+  template:
+    metadata:
+      labels:
+        app: robot
+    spec:
+      serviceAccountName: robot
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: robot
+          image: IMAGE_URI@sha256:IMAGE_DIGEST
+          command: ["python3", "-m", "fleet.entrypoint"]
+          env:
+            - name: ROBOT_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POLL_EVERY_FRAMES
+              value: "120"
+            - name: REGISTRY_TABLE
+              value: REGISTRY_TABLE_NAME
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+            capabilities:
+              drop: ["ALL"]

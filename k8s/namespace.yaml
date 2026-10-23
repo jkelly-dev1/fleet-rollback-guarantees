@@ -1,0 +1,20 @@
+# The namespace, with Pod Security admission set to enforce.
+#
+# The labels are what matters here, not the namespace. Every workload carries
+# its own securityContext, and a workload added later would not. Enforcing
+# `restricted` at the namespace means the cluster refuses a pod that drops the
+# hardening, instead of leaving it to whoever writes the next manifest. It
+# also covers workloads a controller creates from a custom resource, which a
+# scanner reading these files does not see.
+#
+# `warn` and `audit` are set to the same level so a violation is reported
+# rather than only refused, which is what makes a rejected deploy diagnosable.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fleetrb
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

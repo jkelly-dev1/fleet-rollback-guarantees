@@ -1,0 +1,336 @@
+{
+  "inputs": {
+    "corrupt_fraction": 0.4,
+    "n_robots": 8,
+    "poll_every": 120,
+    "k_sigma": 3.0,
+    "fleet_seed": 900,
+    "window_frames": 25,
+    "decide_frames": 50,
+    "max_frames": 20000
+  },
+  "model_metrics": {
+    "v1": {
+      "accuracy": 0.913333,
+      "person_recall": 0.751121,
+      "pallet_recall": 1.0,
+      "forklift_recall": 0.800821,
+      "abstain_rate": 0.0,
+      "n": 2400
+    },
+    "v2": {
+      "accuracy": 0.854583,
+      "person_recall": 0.257848,
+      "pallet_recall": 1.0,
+      "forklift_recall": 0.963039,
+      "abstain_rate": 0.0,
+      "n": 2400
+    }
+  },
+  "regression": {
+    "person_recall_drop": 0.493273,
+    "accuracy_drop": 0.05875
+  },
+  "window_clock_frames": {
+    "baseline_ended": 425,
+    "deployed": 425,
+    "detected": 500,
+    "rolled_back": 550,
+    "converged": 656,
+    "detect": 75,
+    "decide": 50,
+    "converge": 106,
+    "total": 231
+  },
+  "fleet_frames_on_bad_model": 960,
+  "fleet_frames_on_bad_model_before_rollback": 516,
+  "fleet_frames_counted_to": 675,
+  "detect_over_converge_ratio": 0.708,
+  "audit_chain_intact": true,
+  "audit_entries": 7,
+  "fleet_size_sweep": [
+    {
+      "n_robots": 2,
+      "detect": 125,
+      "converge": 109,
+      "ratio": 1.147,
+      "detect_dominates": true,
+      "fleet_frames_on_bad_model": 360,
+      "frames_per_robot_interval": 1.5
+    },
+    {
+      "n_robots": 4,
+      "detect": 75,
+      "converge": 85,
+      "ratio": 0.882,
+      "detect_dominates": false,
+      "fleet_frames_on_bad_model": 480,
+      "frames_per_robot_interval": 1.0
+    },
+    {
+      "n_robots": 8,
+      "detect": 75,
+      "converge": 106,
+      "ratio": 0.708,
+      "detect_dominates": false,
+      "fleet_frames_on_bad_model": 960,
+      "frames_per_robot_interval": 1.0
+    },
+    {
+      "n_robots": 16,
+      "detect": 75,
+      "converge": 115,
+      "ratio": 0.652,
+      "detect_dominates": false,
+      "fleet_frames_on_bad_model": 1920,
+      "frames_per_robot_interval": 1.0
+    }
+  ],
+  "fleet_size_sweep_second_seed": [
+    {
+      "n_robots": 2,
+      "detect": 125,
+      "converge": 109,
+      "ratio": 1.147,
+      "detect_dominates": true,
+      "fleet_frames_on_bad_model": 360,
+      "frames_per_robot_interval": 1.5
+    },
+    {
+      "n_robots": 4,
+      "detect": 125,
+      "converge": 109,
+      "ratio": 1.147,
+      "detect_dominates": true,
+      "fleet_frames_on_bad_model": 720,
+      "frames_per_robot_interval": 1.5
+    },
+    {
+      "n_robots": 8,
+      "detect": 75,
+      "converge": 106,
+      "ratio": 0.708,
+      "detect_dominates": false,
+      "fleet_frames_on_bad_model": 960,
+      "frames_per_robot_interval": 1.0
+    },
+    {
+      "n_robots": 16,
+      "detect": 50,
+      "converge": 112,
+      "ratio": 0.446,
+      "detect_dominates": false,
+      "fleet_frames_on_bad_model": 1440,
+      "frames_per_robot_interval": 0.75
+    }
+  ],
+  "severity_sweep": [
+    {
+      "corrupt_fraction": 0.1,
+      "n_robots": 2,
+      "alerted": false,
+      "detect": null,
+      "converge": null,
+      "ratio": null,
+      "detect_dominates": null,
+      "unmeasured": "no alert fired within 20000 frames of the deploy"
+    },
+    {
+      "corrupt_fraction": 0.1,
+      "n_robots": 4,
+      "alerted": false,
+      "detect": null,
+      "converge": null,
+      "ratio": null,
+      "detect_dominates": null,
+      "unmeasured": "no alert fired within 20000 frames of the deploy"
+    },
+    {
+      "corrupt_fraction": 0.1,
+      "n_robots": 8,
+      "alerted": true,
+      "detect": 150,
+      "converge": 114,
+      "ratio": 1.316,
+      "detect_dominates": true
+    },
+    {
+      "corrupt_fraction": 0.1,
+      "n_robots": 16,
+      "alerted": true,
+      "detect": 150,
+      "converge": 114,
+      "ratio": 1.316,
+      "detect_dominates": true
+    },
+    {
+      "corrupt_fraction": 0.2,
+      "n_robots": 2,
+      "alerted": true,
+      "detect": 975,
+      "converge": 99,
+      "ratio": 9.848,
+      "detect_dominates": true
+    },
+    {
+      "corrupt_fraction": 0.2,
+      "n_robots": 4,
+      "alerted": true,
+      "detect": 150,
+      "converge": 84,
+      "ratio": 1.786,
+      "detect_dominates": true
+    },
+    {
+      "corrupt_fraction": 0.2,
+      "n_robots": 8,
+      "alerted": true,
+      "detect": 125,
+      "converge": 102,
+      "ratio": 1.225,
+      "detect_dominates": true
+    },
+    {
+      "corrupt_fraction": 0.2,
+      "n_robots": 16,
+      "alerted": true,
+      "detect": 100,
+      "converge": 118,
+      "ratio": 0.847,
+      "detect_dominates": false
+    },
+    {
+      "corrupt_fraction": 0.4,
+      "n_robots": 2,
+      "alerted": true,
+      "detect": 125,
+      "converge": 109,
+      "ratio": 1.147,
+      "detect_dominates": true
+    },
+    {
+      "corrupt_fraction": 0.4,
+      "n_robots": 4,
+      "alerted": true,
+      "detect": 75,
+      "converge": 85,
+      "ratio": 0.882,
+      "detect_dominates": false
+    },
+    {
+      "corrupt_fraction": 0.4,
+      "n_robots": 8,
+      "alerted": true,
+      "detect": 75,
+      "converge": 106,
+      "ratio": 0.708,
+      "detect_dominates": false
+    },
+    {
+      "corrupt_fraction": 0.4,
+      "n_robots": 16,
+      "alerted": true,
+      "detect": 75,
+      "converge": 115,
+      "ratio": 0.652,
+      "detect_dominates": false
+    }
+  ],
+  "severity_blank_cells_across_seeds": [
+    {
+      "fleet_seed": 900,
+      "n_robots": 2,
+      "corrupt_fraction": 0.1,
+      "alerted": false,
+      "detect": null,
+      "unmeasured": "no alert fired within 20000 frames of the deploy"
+    },
+    {
+      "fleet_seed": 900,
+      "n_robots": 4,
+      "corrupt_fraction": 0.1,
+      "alerted": false,
+      "detect": null,
+      "unmeasured": "no alert fired within 20000 frames of the deploy"
+    },
+    {
+      "fleet_seed": 4321,
+      "n_robots": 2,
+      "corrupt_fraction": 0.1,
+      "alerted": false,
+      "detect": null,
+      "unmeasured": "no alert fired within 20000 frames of the deploy"
+    },
+    {
+      "fleet_seed": 4321,
+      "n_robots": 4,
+      "corrupt_fraction": 0.1,
+      "alerted": false,
+      "detect": null,
+      "unmeasured": "no alert fired within 20000 frames of the deploy"
+    },
+    {
+      "fleet_seed": 62000,
+      "n_robots": 2,
+      "corrupt_fraction": 0.1,
+      "alerted": true,
+      "detect": 250,
+      "unmeasured": null
+    },
+    {
+      "fleet_seed": 62000,
+      "n_robots": 4,
+      "corrupt_fraction": 0.1,
+      "alerted": true,
+      "detect": 250,
+      "unmeasured": null
+    }
+  ],
+  "poll_interval_sweep": [
+    {
+      "poll_every": 30,
+      "detect": 50,
+      "converge": 28,
+      "ratio": 1.786,
+      "fleet_frames_on_bad_model": 810,
+      "frames_per_robot_interval": 3.375,
+      "unmeasured": null
+    },
+    {
+      "poll_every": 60,
+      "detect": 75,
+      "converge": 59,
+      "ratio": 1.271,
+      "fleet_frames_on_bad_model": 1020,
+      "frames_per_robot_interval": 2.125,
+      "unmeasured": null
+    },
+    {
+      "poll_every": 120,
+      "detect": 75,
+      "converge": 106,
+      "ratio": 0.708,
+      "fleet_frames_on_bad_model": 960,
+      "frames_per_robot_interval": 1.0,
+      "unmeasured": null
+    },
+    {
+      "poll_every": 240,
+      "detect": 175,
+      "converge": 229,
+      "ratio": 0.764,
+      "fleet_frames_on_bad_model": 1920,
+      "frames_per_robot_interval": 1.0,
+      "unmeasured": null
+    },
+    {
+      "poll_every": 480,
+      "detect": 125,
+      "converge": 479,
+      "ratio": 0.261,
+      "fleet_frames_on_bad_model": 2400,
+      "frames_per_robot_interval": 0.625,
+      "unmeasured": null
+    }
+  ]
+}

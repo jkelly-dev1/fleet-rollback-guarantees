@@ -1,0 +1,41 @@
+# Who may open a connection to a pod in this namespace.
+#
+# The first policy selects every pod and allows no ingress, so a pod is
+# unreachable unless a later policy admits a caller. The second admits one:
+# MLflow takes connections on 5000 only from pods carrying the
+# `fleetrb.io/mlflow-client` label, which the pipeline's pods carry and the
+# fleet's do not. MLflow writes artifacts as the trainer identity, so a robot
+# that could reach it would have a write path to models/ that its own role
+# does not grant.
+#
+# Egress is not restricted: the pods reach AWS APIs, and a NetworkPolicy
+# cannot name those by hostname.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: fleetrb
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mlflow-from-pipeline
+  namespace: fleetrb
+spec:
+  podSelector:
+    matchLabels:
+      app: mlflow
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              fleetrb.io/mlflow-client: "true"
+      ports:
+        - protocol: TCP
+          port: 5000

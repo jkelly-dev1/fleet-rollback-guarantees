@@ -1,0 +1,268 @@
+{
+  "inputs": {
+    "fleet_size": 16,
+    "canary_sizes": [
+      1,
+      2,
+      4,
+      8
+    ],
+    "severities": [
+      0.1,
+      0.2,
+      0.4
+    ],
+    "soak_windows": 12,
+    "watch_windows": 24,
+    "baseline_windows": 12,
+    "decide_frames": 50,
+    "window_frames": 25,
+    "max_frames": 20000
+  },
+  "rows": [
+    {
+      "canary_size": 1,
+      "corrupt_fraction": 0.1,
+      "seeds": [
+        900,
+        4321,
+        62000
+      ],
+      "trials": 3,
+      "measured": 3,
+      "caught_in_canary": 0,
+      "frames_by_seed": [
+        3360,
+        5400,
+        4560
+      ],
+      "unmeasured": null
+    },
+    {
+      "canary_size": 2,
+      "corrupt_fraction": 0.1,
+      "seeds": [
+        900,
+        4321,
+        62000
+      ],
+      "trials": 3,
+      "measured": 3,
+      "caught_in_canary": 1,
+      "frames_by_seed": [
+        600,
+        5640,
+        4800
+      ],
+      "unmeasured": null
+    },
+    {
+      "canary_size": 4,
+      "corrupt_fraction": 0.1,
+      "seeds": [
+        900,
+        4321,
+        62000
+      ],
+      "trials": 3,
+      "measured": 3,
+      "caught_in_canary": 1,
+      "frames_by_seed": [
+        1320,
+        6360,
+        5520
+      ],
+      "unmeasured": null
+    },
+    {
+      "canary_size": 8,
+      "corrupt_fraction": 0.1,
+      "seeds": [
+        900,
+        4321,
+        62000
+      ],
+      "trials": 3,
+      "measured": 3,
+      "caught_in_canary": 0,
+      "frames_by_seed": [
+        5520,
+        7560,
+        6720
+      ],
+      "unmeasured": null
+    },
+    {
+      "canary_size": 1,
+      "corrupt_fraction": 0.2,
+      "seeds": [
+        900,
+        4321,
+        62000
+      ],
+      "trials": 3,
+      "measured": 3,
+      "caught_in_canary": 0,
+      "frames_by_seed": [
+        2640,
+        3000,
+        2640
+      ],
+      "unmeasured": null
+    },
+    {
+      "canary_size": 2,
+      "corrupt_fraction": 0.2,
+      "seeds": [
+        900,
+        4321,
+        62000
+      ],
+      "trials": 3,
+      "measured": 3,
+      "caught_in_canary": 2,
+      "frames_by_seed": [
+        360,
+        3240,
+        600
+      ],
+      "unmeasured": null
+    },
+    {
+      "canary_size": 4,
+      "corrupt_fraction": 0.2,
+      "seeds": [
+        900,
+        4321,
+        62000
+      ],
+      "trials": 3,
+      "measured": 3,
+      "caught_in_canary": 3,
+      "frames_by_seed": [
+        840,
+        840,
+        720
+      ],
+      "unmeasured": null
+    },
+    {
+      "canary_size": 8,
+      "corrupt_fraction": 0.2,
+      "seeds": [
+        900,
+        4321,
+        62000
+      ],
+      "trials": 3,
+      "measured": 3,
+      "caught_in_canary": 3,
+      "frames_by_seed": [
+        1560,
+        1440,
+        1800
+      ],
+      "unmeasured": null
+    },
+    {
+      "canary_size": 1,
+      "corrupt_fraction": 0.4,
+      "seeds": [
+        900,
+        4321,
+        62000
+      ],
+      "trials": 3,
+      "measured": 3,
+      "caught_in_canary": 3,
+      "frames_by_seed": [
+        120,
+        120,
+        120
+      ],
+      "unmeasured": null
+    },
+    {
+      "canary_size": 2,
+      "corrupt_fraction": 0.4,
+      "seeds": [
+        900,
+        4321,
+        62000
+      ],
+      "trials": 3,
+      "measured": 3,
+      "caught_in_canary": 3,
+      "frames_by_seed": [
+        240,
+        360,
+        360
+      ],
+      "unmeasured": null
+    },
+    {
+      "canary_size": 4,
+      "corrupt_fraction": 0.4,
+      "seeds": [
+        900,
+        4321,
+        62000
+      ],
+      "trials": 3,
+      "measured": 3,
+      "caught_in_canary": 3,
+      "frames_by_seed": [
+        600,
+        600,
+        600
+      ],
+      "unmeasured": null
+    },
+    {
+      "canary_size": 8,
+      "corrupt_fraction": 0.4,
+      "seeds": [
+        900,
+        4321,
+        62000
+      ],
+      "trials": 3,
+      "measured": 3,
+      "caught_in_canary": 3,
+      "frames_by_seed": [
+        840,
+        1200,
+        1200
+      ],
+      "unmeasured": null
+    }
+  ],
+  "summary": {
+    "cells": 12,
+    "trials_measured": 36,
+    "caught_in_canary": 22,
+    "escaped_to_the_fleet": 14,
+    "caught_by_canary_size": {
+      "1": {
+        "trials": 9,
+        "caught": 3
+      },
+      "2": {
+        "trials": 9,
+        "caught": 6
+      },
+      "4": {
+        "trials": 9,
+        "caught": 7
+      },
+      "8": {
+        "trials": 9,
+        "caught": 6
+      }
+    },
+    "catch_rises_with_canary_size": false,
+    "median_frames_in_cells_always_caught": 660,
+    "median_frames_in_cells_that_ever_escaped": 3960,
+    "trials_left_out_of_the_medians": 0
+  }
+}

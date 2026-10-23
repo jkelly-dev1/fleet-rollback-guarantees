@@ -1,0 +1,121 @@
+# The train, evaluate, register, approve, promote pipeline.
+#
+# The commands below name modules this repository does not contain. There is
+# no fleet.entrypoint, no trainer.entrypoint and no registry.entrypoint here:
+# the offline measurements run through scripts/run_all.py and never through a
+# container. These manifests are the DEPLOYMENT SHAPE the five measurements
+# describe, not a system that starts. scripts/check_k8s_commands.py holds that
+# statement to the tree, so it cannot become false in either direction without
+# a gate going red.
+#
+# Approval IS A suspend step, not a flag. A pipeline that can set its own
+# approved bit has an approval field rather than an approval gate, and M5
+# counts that as a path that reaches the fleet ungated.
+#
+# What this workflow still does not do, and M5 measures why it matters.
+# Resuming a suspended step writes a record into Argo, not into the
+# registry, so nothing here creates the approval row that `promote` checks
+# for. Wiring that would need an approver identity and an entrypoint, and this
+# repository has neither. The identity split below is the half that can be
+# expressed in a definition; the approval record is the half that cannot, and
+# it is named here rather than implied.
+apiVersion: argoproj.io/v1alpha1
+kind: Workflow
+metadata:
+  generateName: train-and-promote-
+  namespace: fleetrb
+spec:
+  # The default identity for every step. `promote` overrides it below.
+  serviceAccountName: trainer
+  automountServiceAccountToken: false
+  # Argo's own wait container needs a token to report each step, and with
+  # the workflow-level token off it takes this account's. k8s/rbac.yaml
+  # grants it only WorkflowTaskResult writes, and the token is the Secret
+  # trainer.service-account-token in k8s/serviceaccounts.yaml.
+  executor:
+    serviceAccountName: trainer
+  # The label NetworkPolicy admits to MLflow (k8s/networkpolicy.yaml).
+  podMetadata:
+    labels:
+      fleetrb.io/mlflow-client: "true"
+  entrypoint: pipeline
+  # Namespace admission enforces `restricted`, and every template repeats the
+  # controls anyway: a manifest that relies on the namespace alone is one
+  # `kubectl apply -n` away from running unhardened somewhere else.
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  templates:
+    - name: pipeline
+      steps:
+        - - name: train
+            template: train
+        - - name: evaluate
+            template: evaluate
+        - - name: register
+            template: register
+        - - name: approve
+            template: approve
+        - - name: promote
+            template: promote
+
+    - name: train
+      container:
+        image: IMAGE_URI@sha256:IMAGE_DIGEST
+        command: ["python3", "-m", "trainer.entrypoint"]
+        resources: &limits
+          requests:
+            cpu: 250m
+            memory: 512Mi
+          limits:
+            cpu: "2"
+            memory: 2Gi
+        securityContext: &hardened
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 10001
+          runAsGroup: 10001
+          seccompProfile:
+            type: RuntimeDefault
+          capabilities:
+            drop: ["ALL"]
+
+    - name: evaluate
+      container:
+        image: IMAGE_URI@sha256:IMAGE_DIGEST
+        command: ["python3", "-m", "trainer.evaluate_entrypoint"]
+        resources: *limits
+        securityContext: *hardened
+
+    - name: register
+      container:
+        image: IMAGE_URI@sha256:IMAGE_DIGEST
+        command: ["python3", "-m", "registry.entrypoint", "register"]
+        resources: *limits
+        securityContext: *hardened
+
+    # A human is meant to resume this. Resuming is a patch on the Workflow,
+    # and k8s/rbac.yaml grants that only to the group fleetrb-approvers; no
+    # service account here holds it. A cluster administrator, or a binding
+    # made outside this tree, still can.
+    - name: approve
+      suspend: {}
+
+    # The only step that may move the pointer, and it runs as a different
+    # identity. The trainer role is conditioned in terraform so that it cannot
+    # write `desired` or `approved_by`. A promote step running as trainer
+    # would therefore be refused by IAM, which is the correct outcome and a
+    # broken pipeline. The release identity exists to hold exactly this one
+    # permission and nothing else.
+    - name: promote
+      serviceAccountName: release
+      container:
+        image: IMAGE_URI@sha256:IMAGE_DIGEST
+        command: ["python3", "-m", "registry.entrypoint", "promote"]
+        resources: *limits
+        securityContext: *hardened

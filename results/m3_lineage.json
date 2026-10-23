@@ -1,0 +1,399 @@
+{
+  "links": [
+    "dataset_manifest",
+    "code_sha",
+    "config_sha",
+    "container_digest",
+    "artifact_sha"
+  ],
+  "covered_by_the_hash": [
+    "dataset_manifest",
+    "code_sha",
+    "config_sha",
+    "container_digest",
+    "artifact_sha",
+    "config",
+    "metrics",
+    "parent"
+  ],
+  "attackers": [
+    "careless",
+    "recompute",
+    "thorough"
+  ],
+  "tamper": [
+    {
+      "link": "dataset_manifest",
+      "attacker": "careless",
+      "detected_by_self_check": true,
+      "reason": "lineage_sha mismatch"
+    },
+    {
+      "link": "dataset_manifest",
+      "attacker": "recompute",
+      "detected_by_self_check": false,
+      "reason": "ok"
+    },
+    {
+      "link": "dataset_manifest",
+      "attacker": "thorough",
+      "detected_by_self_check": false,
+      "reason": "ok"
+    },
+    {
+      "link": "code_sha",
+      "attacker": "careless",
+      "detected_by_self_check": true,
+      "reason": "lineage_sha mismatch"
+    },
+    {
+      "link": "code_sha",
+      "attacker": "recompute",
+      "detected_by_self_check": false,
+      "reason": "ok"
+    },
+    {
+      "link": "code_sha",
+      "attacker": "thorough",
+      "detected_by_self_check": false,
+      "reason": "ok"
+    },
+    {
+      "link": "config_sha",
+      "attacker": "careless",
+      "detected_by_self_check": true,
+      "reason": "lineage_sha mismatch"
+    },
+    {
+      "link": "config_sha",
+      "attacker": "recompute",
+      "detected_by_self_check": true,
+      "reason": "config does not match config_sha"
+    },
+    {
+      "link": "config_sha",
+      "attacker": "thorough",
+      "detected_by_self_check": true,
+      "reason": "config does not match config_sha"
+    },
+    {
+      "link": "container_digest",
+      "attacker": "careless",
+      "detected_by_self_check": true,
+      "reason": "lineage_sha mismatch"
+    },
+    {
+      "link": "container_digest",
+      "attacker": "recompute",
+      "detected_by_self_check": false,
+      "reason": "ok"
+    },
+    {
+      "link": "container_digest",
+      "attacker": "thorough",
+      "detected_by_self_check": false,
+      "reason": "ok"
+    },
+    {
+      "link": "artifact_sha",
+      "attacker": "careless",
+      "detected_by_self_check": true,
+      "reason": "lineage_sha mismatch"
+    },
+    {
+      "link": "artifact_sha",
+      "attacker": "recompute",
+      "detected_by_self_check": false,
+      "reason": "ok"
+    },
+    {
+      "link": "artifact_sha",
+      "attacker": "thorough",
+      "detected_by_self_check": false,
+      "reason": "ok"
+    },
+    {
+      "link": "config",
+      "attacker": "careless",
+      "detected_by_self_check": true,
+      "reason": "lineage_sha mismatch"
+    },
+    {
+      "link": "config",
+      "attacker": "recompute",
+      "detected_by_self_check": true,
+      "reason": "config does not match config_sha"
+    },
+    {
+      "link": "config",
+      "attacker": "thorough",
+      "detected_by_self_check": false,
+      "reason": "ok"
+    },
+    {
+      "link": "metrics",
+      "attacker": "careless",
+      "detected_by_self_check": true,
+      "reason": "lineage_sha mismatch"
+    },
+    {
+      "link": "metrics",
+      "attacker": "recompute",
+      "detected_by_self_check": false,
+      "reason": "ok"
+    },
+    {
+      "link": "metrics",
+      "attacker": "thorough",
+      "detected_by_self_check": false,
+      "reason": "ok"
+    },
+    {
+      "link": "parent",
+      "attacker": "careless",
+      "detected_by_self_check": true,
+      "reason": "lineage_sha mismatch"
+    },
+    {
+      "link": "parent",
+      "attacker": "recompute",
+      "detected_by_self_check": false,
+      "reason": "ok"
+    },
+    {
+      "link": "parent",
+      "attacker": "thorough",
+      "detected_by_self_check": false,
+      "reason": "ok"
+    }
+  ],
+  "drift": [
+    {
+      "retained": [
+        "dataset",
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "dataset",
+      "link_checked": "dataset",
+      "should_detect": true,
+      "detected": true,
+      "undetectable_because_not_retained": false
+    },
+    {
+      "retained": [
+        "dataset",
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "dataset",
+      "link_checked": "code",
+      "should_detect": false,
+      "detected": false,
+      "undetectable_because_not_retained": false
+    },
+    {
+      "retained": [
+        "dataset",
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "dataset",
+      "link_checked": "artifact",
+      "should_detect": false,
+      "detected": false,
+      "undetectable_because_not_retained": false
+    },
+    {
+      "retained": [
+        "dataset",
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "code",
+      "link_checked": "dataset",
+      "should_detect": false,
+      "detected": false,
+      "undetectable_because_not_retained": false
+    },
+    {
+      "retained": [
+        "dataset",
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "code",
+      "link_checked": "code",
+      "should_detect": true,
+      "detected": true,
+      "undetectable_because_not_retained": false
+    },
+    {
+      "retained": [
+        "dataset",
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "code",
+      "link_checked": "artifact",
+      "should_detect": false,
+      "detected": false,
+      "undetectable_because_not_retained": false
+    },
+    {
+      "retained": [
+        "dataset",
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "artifact",
+      "link_checked": "dataset",
+      "should_detect": false,
+      "detected": false,
+      "undetectable_because_not_retained": false
+    },
+    {
+      "retained": [
+        "dataset",
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "artifact",
+      "link_checked": "code",
+      "should_detect": false,
+      "detected": false,
+      "undetectable_because_not_retained": false
+    },
+    {
+      "retained": [
+        "dataset",
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "artifact",
+      "link_checked": "artifact",
+      "should_detect": true,
+      "detected": true,
+      "undetectable_because_not_retained": false
+    },
+    {
+      "retained": [
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "dataset",
+      "link_checked": "dataset",
+      "should_detect": false,
+      "detected": false,
+      "undetectable_because_not_retained": true
+    },
+    {
+      "retained": [
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "dataset",
+      "link_checked": "code",
+      "should_detect": false,
+      "detected": false,
+      "undetectable_because_not_retained": false
+    },
+    {
+      "retained": [
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "dataset",
+      "link_checked": "artifact",
+      "should_detect": false,
+      "detected": false,
+      "undetectable_because_not_retained": false
+    },
+    {
+      "retained": [
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "code",
+      "link_checked": "dataset",
+      "should_detect": false,
+      "detected": false,
+      "undetectable_because_not_retained": true
+    },
+    {
+      "retained": [
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "code",
+      "link_checked": "code",
+      "should_detect": true,
+      "detected": true,
+      "undetectable_because_not_retained": false
+    },
+    {
+      "retained": [
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "code",
+      "link_checked": "artifact",
+      "should_detect": false,
+      "detected": false,
+      "undetectable_because_not_retained": false
+    },
+    {
+      "retained": [
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "artifact",
+      "link_checked": "dataset",
+      "should_detect": false,
+      "detected": false,
+      "undetectable_because_not_retained": true
+    },
+    {
+      "retained": [
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "artifact",
+      "link_checked": "code",
+      "should_detect": false,
+      "detected": false,
+      "undetectable_because_not_retained": false
+    },
+    {
+      "retained": [
+        "code",
+        "artifact"
+      ],
+      "link_that_moved": "artifact",
+      "link_checked": "artifact",
+      "should_detect": true,
+      "detected": true,
+      "undetectable_because_not_retained": false
+    }
+  ],
+  "record_and_world": {
+    "note": "The record is rewritten and the retained dataset is replaced with the one the record now names.",
+    "self_check_detected": false,
+    "self_check_reason": "ok",
+    "drift_detected_per_link": {
+      "dataset_manifest": false,
+      "code_sha": false,
+      "artifact_sha": false
+    },
+    "config_edit_survived": true
+  },
+  "summary": {
+    "tamper_caught_when_sha_not_recomputed": "8 of 8",
+    "tamper_caught_when_sha_recomputed": "2 of 8",
+    "tamper_caught_when_every_hash_recomputed": "1 of 8",
+    "drift_caught_full_retention": "3 of 3",
+    "drift_caught_without_dataset_retention": "2 of 3",
+    "record_and_world_attacker_caught": "0 of 4",
+    "drift_false_alarms": "0 of 12"
+  }
+}
