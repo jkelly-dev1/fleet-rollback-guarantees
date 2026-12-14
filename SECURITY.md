@@ -228,7 +228,7 @@ Bandit 1.9.4, the image digest pinned in `scripts/security_scan.sh`. A count of
 findings is a function of the tree and of the tool, so it expires on the next
 edit to either and both are named here.
 
-Bandit reports 1517 findings, all low, none medium and none high. 1504 are B101,
+Bandit reports 1518 findings, all low, none medium and none high. 1505 are B101,
 the use of `assert` in the test suite, which is how pytest works. The other 13
 are not asserts. Four are B311, `random` not being suitable for cryptography.
 That is correct and not applicable: `random` is used here for seeded,
@@ -271,12 +271,12 @@ docker run --rm -v "$PWD:/src:ro" "$BANDIT" -r /src -x /src/.venv,/src/.git -f j
 python3 scripts/capture_bandit.py /tmp/bandit.json
 ```
 
-THIS READING IS FROM THE PINNED IMAGE, STAMPED 2026-12-13 BY BANDIT, and the
+THIS READING IS FROM THE PINNED IMAGE, STAMPED 2026-12-14 BY BANDIT, and the
 stamp is copied from the tool's own `generated_at` rather than typed. THAT
 STAMP IS UTC, so it CAN name a later day than the one the run happened on
 locally: any capture taken after 19:00 Central (18:00 in standard time) is
 stamped tomorrow.
-2026-12-13T16:28:26Z is 10:28 Central on 2026-12-13. The local time is derived
+2026-12-14T02:22:18Z is 20:22 Central on 2026-12-13. The local time is derived
 from the stamp, and gated.
 
 WHAT THE GATE DOES AND WHAT IT CANNOT DO, stated together because the second

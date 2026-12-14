@@ -39,6 +39,8 @@ BANDIT="ghcr.io/pycqa/bandit/bandit@sha256:14e5efa97734fa21d7cbb4aaf2e2fae92a20d
 # to start beside one, a symbolic link by that name included. Both passes
 # below carry --ignore-gitleaks-allow, so an inline gitleaks:allow exempts
 # nothing.
+
+# shellcheck disable=SC2166 # bash's test reads -o between two unary tests
 for f in .gitleaksignore .gitleaks.toml; do
   if [ -e "$HERE/$f" -o -L "$HERE/$f" ]; then
     echo "REFUSING TO SCAN: $f would exempt gitleaks findings" >&2

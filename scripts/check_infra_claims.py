@@ -2051,7 +2051,7 @@ def only_the_listed_blocks_are_multiplied():
 
 EXPECTED_SCRIPT_SHA256 = {
     "scripts/tf_check.sh": "371905103aa1bd97be0280105111e91bffcf4b4297cb0121e90206f911228e86",
-    "scripts/security_scan.sh": "5b6505c8711d5f28ad250abb4e55e7ca6ae5abd6bf8712f2cc6dc0d0e8265b8c",
+    "scripts/security_scan.sh": "f1e79bc8e908394c95a7d1f81133dacd1277535de59574719113d190d0ff10f2",
 }
 
 

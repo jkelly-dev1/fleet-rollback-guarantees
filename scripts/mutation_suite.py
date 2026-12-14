@@ -3092,7 +3092,7 @@ MUTATIONS = [
         # here, so this comment cannot go stale when the counts move.
         "name": "the sample-run bandit breakdown stops matching the run",
         "file": "SAMPLE_RUN.md",
-        "find": 'By test: B101 x1504, B311 x4, B404 x1, B603 x6, B607 x2.',
+        "find": 'By test: B101 x1505, B311 x4, B404 x1, B603 x6, B607 x2.',
         "replace": "By test: B101 x855, B105 x1, B311 x4, B404 x1, B603 x5, B607 x2.",
         "test": "tests/test_experiments.py::test_the_sample_run_bandit_block_is_the_same_run_as_the_reading",
     },
@@ -3103,7 +3103,7 @@ MUTATIONS = [
         # self-consistency assertion has to catch both or it catches neither.
         "name": "the sample-run bandit total stops matching its own breakdown",
         "file": "SAMPLE_RUN.md",
-        "find": 'Total issues by severity: low 1517, medium 0, high 0.',
+        "find": 'Total issues by severity: low 1518, medium 0, high 0.',
         "replace": "Total issues by severity: low 1115, medium 0, high 0.",
         "test": "tests/test_experiments.py::test_the_sample_run_bandit_block_is_the_same_run_as_the_reading",
     },
@@ -3534,7 +3534,7 @@ MUTATIONS = [
     {
         'name': 'the published loc stops being the size of the tree',
         'file': 'security/bandit_reading.json',
-        'find': '"loc": 33721,',
+        'find': '"loc": 33726,',
         'replace': '"loc": 13576,',
         'test': 'tests/test_experiments.py::test_the_published_loc_is_the_size_of_the_tree_it_claims_to_be',
     },
@@ -9854,7 +9854,7 @@ MUTATIONS = [
     {
         'name': "the state reader does not read a function's type parameters",
         'file': 'tests/test_experiments.py',
-        'find': '                _held_by(value.__type_params__, seen),\n',
+        'find': '                _held_by(getattr(value, "__type_params__", ()), seen),\n',
         'replace': '',
         'test': 'tests/test_experiments.py::test_the_module_state_walk_sees_dunders_defaults_closures_and_nested_classes',
     },

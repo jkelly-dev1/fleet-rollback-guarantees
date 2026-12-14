@@ -3307,7 +3307,7 @@ def _held_by(value, seen=None):
                 [_held_by(p.default, seen) for p in sig.parameters.values()
                  if p.default is not p.empty],
                 _held_by(inspect.get_annotations(value), seen),
-                _held_by(value.__type_params__, seen),
+                _held_by(getattr(value, "__type_params__", ()), seen),
                 _held_by(_own_dictionary(vars(value)), seen),
                 _held_by(dict(inspect.getclosurevars(value).nonlocals), seen))
     if isinstance(value, type):
@@ -4995,8 +4995,15 @@ def test_the_module_state_walk_sees_dunders_defaults_closures_and_nested_classes
         with pytest.raises(TypeError, match="which is not read here"):
             _module_and_class_state([unread])
     mod.retype(1)
-    with pytest.raises(TypeError, match="a TypeVar keeps what it holds outside an attribute dictionary"):
-        _module_and_class_state([mod])
+    if not hasattr(mod.pure.__type_params__[0], "__dict__"):
+        # A TypeVar with no attribute dictionary (Python 3.12 on) is refused.
+        with pytest.raises(TypeError, match="a TypeVar keeps what it holds outside an attribute dictionary"):
+            _module_and_class_state([mod])
+    else:
+        # A TypeVar that keeps everything in its attribute dictionary is read, and its change seen.
+        typed = _module_and_class_state([mod])
+        mod.retype(2)
+        assert _module_and_class_state([mod]) != typed
 
 
 def test_the_rollback_predicate_refuses_a_registry_that_keeps_weights_outside_its_tables(monkeypatch):

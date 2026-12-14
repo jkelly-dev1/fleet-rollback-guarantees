@@ -1770,9 +1770,9 @@ See https://avd.aquasec.com/misconfig/aws-0089
 1:20AM INF scanned ~3949262 bytes (3.95 MB) in 1.09s
 1:20AM INF no leaks found
 == bandit: python ==
-33721 lines of code scanned.
-Total issues by severity: low 1517, medium 0, high 0.
-By test: B101 x1504, B311 x4, B404 x1, B603 x6, B607 x2.
+33726 lines of code scanned.
+Total issues by severity: low 1518, medium 0, high 0.
+By test: B101 x1505, B311 x4, B404 x1, B603 x6, B607 x2.
 These three lines are counted from security/bandit_reading.json, the reading
 scripts/capture_bandit.py reduces from bandit's JSON report of this tree with
 the same image; the command above lists each finding
