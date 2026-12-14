@@ -3,6 +3,10 @@
   "image": "zricethezav/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f",
   "generated_at": null,
   "generated_at_absent_because": "gitleaks writes no timestamp into its report; a clean tree produces an empty list, so no date here would be checkable against the run that produced it",
+  "passes": {
+    "history": 0,
+    "working_tree": 0
+  },
   "total": 0,
   "by_rule": {}
 }

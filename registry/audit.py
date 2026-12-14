@@ -1,7 +1,9 @@
 """A hash-chained append-only audit log.
 
-Each entry carries the hash of the one before it, so editing an INTERIOR entry
-breaks every hash after it. M5 uses this to ask whether the record of a
+Each entry carries its own hash and the hash of the one before it, so an
+INTERIOR entry edited in place no longer matches its own hash, and one
+rehashed no longer matches the `prev` of the entry after it; verify()
+reports the first entry that disagrees. M5 uses this to ask whether the record of a
 promotion survives someone who wants it not to.
 
 What the chain cannot protect is any suffix the writer is willing to rewrite.
@@ -56,17 +58,21 @@ class AuditLog:
     def verify(self, expected_head=None):
         """Returns (ok, first_bad_seq_or_None).
 
-        `expected_head` is the only thing that protects the last entry. Pass
-        the head as last published, somewhere the writer of this log cannot
-        reach, and any change to the tip since is reported, whether a
-        rewritten tail or suffix or an honest append. Pass nothing and neither
-        is, because a self-contained chain cannot know its own tip moved. An
-        empty log's head is GENESIS, so the anchor works from the start.
+        A last entry edited in place fails its own hash; one resealed, with
+        its hash recomputed, is caught only by `expected_head`. Pass the head
+        as last published, somewhere the writer of this log cannot reach, and
+        any change to the tip since is reported, whether a rewritten tail or
+        suffix or an honest append. Pass nothing and neither is, because a
+        self-contained chain cannot know its own tip moved. An empty log's
+        head is GENESIS, so the anchor works from the start.
         """
         prev = GENESIS
         for i, e in enumerate(self.entries):
-            # An entry missing a chain field is a tampered entry, reported by
-            # its position when its own sequence number is gone.
+            # An entry missing a chain field, or one that is not a mapping, is
+            # a tampered entry, reported by its position when its own sequence
+            # number is gone.
+            if not isinstance(e, dict):
+                return False, i
             if e.get("prev") != prev or _hash(e) != e.get("this"):
                 return False, e.get("seq", i)
             prev = e["this"]
@@ -74,7 +80,8 @@ class AuditLog:
             # The chain is internally consistent and is NOT the chain that
             # produced `expected_head`. Reported against the last entry,
             # because that is the one whose content is unaccounted for.
-            return False, (self.entries[-1]["seq"] if self.entries else 0)
+            return False, (self.entries[-1].get("seq", len(self.entries) - 1)
+                           if self.entries else 0)
         return True, None
 
     def find(self, action):

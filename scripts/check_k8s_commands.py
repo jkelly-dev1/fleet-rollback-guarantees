@@ -55,6 +55,9 @@ LONG_VALUES = {"--check-hash-based-pycs": {"default", "always", "never"}}
 # Fields with which Argo rewrites a pod or a template after the manifest is
 # read; a command they carry is not written in the manifest.
 POD_REWRITES = ("podSpecPatch", "templateDefaults")
+# Fields of an Argo resource template holding a whole object as text or as an
+# artifact, which Argo creates as written; a command inside is not read here.
+EMBEDDED_OBJECTS = ("manifest", "manifestFrom")
 
 
 class _StrictLoader(yaml.SafeLoader):
@@ -95,7 +98,7 @@ def manifests():
 def _containers(text):
     """(command, args) of every container in a manifest's text, each a list
     of strings or None; ValueError for text that does not parse or that
-    carries a pod rewrite."""
+    carries a pod rewrite or an embedded resource object."""
     try:
         docs = list(yaml.load_all(text, Loader=_StrictLoader))
     except yaml.YAMLError as exc:
@@ -109,6 +112,10 @@ def _containers(text):
             if rewrite:
                 raise ValueError("carries %s, which Argo applies after the "
                                  "manifest is read" % rewrite[0])
+            embedded = [k for k in EMBEDDED_OBJECTS if k in node]
+            if embedded:
+                raise ValueError("carries %s, an object Argo creates from text "
+                                 "this check does not read" % embedded[0])
             if {"image", "command", "args"} & set(node):
                 found.append((_strings(node.get("command")),
                               _strings(node.get("args"))))
@@ -262,7 +269,7 @@ def main():
         problems.append("%s is declared unimplemented and no manifest names "
                         "it any more" % module)
 
-    print("checked %d module commands across %d manifests"
+    print("checked %d module name(s) across %d manifests"
           % (len(found), len(manifests())))
     if problems:
         print("THE MANIFESTS AND THE TREE DISAGREE:")
@@ -272,14 +279,14 @@ def main():
     # The sentence states the expected answer: a reader cannot otherwise tell
     # whether "0 resolve" is expected or a broken checker. Nothing here has
     # been applied, so every module command the manifests name is declared
-    # unimplemented.
-    print("%d of the %d module command(s) the manifests name resolve to code "
+    # unimplemented. Each count is asked of the tree and the list again.
+    resolved = {module for module in found if resolves(module)}
+    print("%d of the %d module name(s) the manifests' commands give resolve to code "
           "in this repository, and %d are declared unimplemented and are "
           "absent by design -- no cluster has ever been applied from this "
           "tree, so the manifests are a deployment SHAPE and not a running "
           "system."
-          % (len(found - UNIMPLEMENTED), len(found),
-             len(found & UNIMPLEMENTED)))
+          % (len(resolved), len(found), len(found & UNIMPLEMENTED)))
 
 
 if __name__ == "__main__":

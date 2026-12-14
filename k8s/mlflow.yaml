@@ -1,9 +1,10 @@
 # Experiment tracking and the model registry.
 #
-# This file names no backing store. An MLflow whose metadata lives in the pod
-# filesystem loses every experiment when the pod restarts,
-# which turns tracking into a log. Point it at a durable store before it is
-# treated as a record of anything.
+# The placeholders BACKEND_STORE_URI and ARTIFACTS_S3_URI stand for its
+# backing store and artifact destination; they are not stores. An MLflow whose
+# metadata lives in the pod filesystem loses every experiment when the pod
+# restarts, which turns tracking into a log. Point it at a durable store
+# before it is treated as a record of anything.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

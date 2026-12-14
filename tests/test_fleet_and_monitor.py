@@ -20,7 +20,7 @@ def _reg(version="v1"):
 
 def test_robots_do_not_poll_in_lockstep_so_convergence_is_a_distribution():
     f = Fleet(8, poll_every=120)
-    assert len({r.phase for r in f.robots}) > 1
+    assert len({r.phase for r in f.robots}) == len(f.robots)
 
 
 def test_a_telemetry_window_is_emitted_every_window_frames_and_not_sooner():
@@ -40,6 +40,17 @@ def test_frames_are_attributed_to_the_version_that_processed_them():
         f.tick(reg, lambda v: W)
     assert f.frames_on("v1") == sum(w["frames"] for w in f.telemetry)
     assert f.frames_on("v-never") == 0
+    # The registry now points at v2 and no robot has polled since: the
+    # frames are still v1's.
+    reg.models["v2"] = {"weights": W, "lineage": {}}
+    reg.desired = "v2"
+    for r in f.robots:
+        r.poll_every = 10 ** 9
+    before = f.frames_on("v1")
+    for _ in range(WINDOW):
+        f.tick(reg, lambda v: W)
+    assert f.frames_on("v2") == 0
+    assert f.frames_on("v1") == before + 3 * WINDOW
 
 
 def test_a_fleet_converges_only_when_every_robot_has_the_new_version():
@@ -52,15 +63,45 @@ def test_a_fleet_converges_only_when_every_robot_has_the_new_version():
     reg.models["v2"] = {"weights": W, "lineage": {}}
     f.tick(reg, lambda v: W)
     assert not f.converged("v2")
+    # Every robot on v2 converges; one robot left on v1 does not.
+    for r in f.robots:
+        r.version = "v2"
+    assert f.converged("v2")
+    f.robots[0].version = "v1"
+    assert not f.converged("v2")
 
 
 def test_the_monitor_refuses_to_fit_on_too_few_baseline_windows():
-    m = RateMonitor(min_baseline=8)
-    try:
-        m.fit([{"person_rate": 0.9}] * 3)
-    except ValueError:
-        return
-    raise AssertionError("expected a refusal")
+    """Seven windows are refused at a minimum of eight; eight are fitted."""
+    for short in (3, 7):
+        m = RateMonitor(min_baseline=8)
+        try:
+            m.fit([{"person_rate": 0.9}] * short)
+        except ValueError:
+            continue
+        raise AssertionError("expected a refusal of %d windows" % short)
+    RateMonitor(min_baseline=8).fit([{"person_rate": 0.9}] * 8)
+    # The minimum is the one configured.
+    RateMonitor(min_baseline=4).fit([{"person_rate": 0.9}] * 4)
+    with pytest.raises(ValueError):
+        RateMonitor(min_baseline=12).fit([{"person_rate": 0.9}] * 11)
+
+
+def test_the_monitor_fits_the_baseline_mean_and_its_sample_deviation():
+    """Seven windows at 1 and one at 9: mean 2 (the median is 1), sample
+    variance (7 x 1 + 49) / 7 = 8 (the population variance is 7)."""
+    m = RateMonitor(k_sigma=3.0, min_baseline=8)
+    mu, sd = m.fit([{"person_rate": r} for r in [1.0] * 7 + [9.0]])
+    assert mu == 2.0
+    assert abs(sd * sd - 8.0) < 1e-12
+    assert abs(m.threshold() - (2.0 - 3.0 * sd)) < 1e-12
+    # The fit reads every window it is given, not only the first
+    # `min_baseline`, and reads the configured field.
+    assert RateMonitor(min_baseline=4).fit(
+        [{"person_rate": r} for r in [1.0] * 7 + [9.0]])[0] == 2.0
+    assert RateMonitor(min_baseline=8, field="person_rate_oracle").fit(
+        [{"person_rate": 0.0, "person_rate_oracle": r}
+         for r in [1.0] * 7 + [9.0]])[0] == 2.0
 
 
 def test_the_monitor_needs_consecutive_windows_so_one_dip_is_not_an_alert():
@@ -68,6 +109,9 @@ def test_the_monitor_needs_consecutive_windows_so_one_dip_is_not_an_alert():
     m.fit([{"person_rate": 0.90 + 0.01 * (i % 3)} for i in range(10)])
     assert m.observe({"person_rate": 0.0}) is False
     assert m.observe({"person_rate": 0.0}) is True
+    # The run still holds on the next window below, and ends on one above.
+    assert m.observe({"person_rate": 0.0}) is True
+    assert m.observe({"person_rate": 0.95}) is False
 
 
 def test_a_recovering_window_resets_the_run_so_alerts_need_a_real_streak():

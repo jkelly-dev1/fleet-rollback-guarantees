@@ -8,15 +8,17 @@ a deployment controller, an artifact store with mutable bytes and a robot
 that caches a model across a restart are all doors this simulator does not
 have. Read the ratio as "of the doors modeled here", never as a census.
 
-Each path is scored on four properties, because they fail independently:
+Each path is scored on five properties, because they fail independently:
 
-  reaches_fleet    did the version actually get onto robots
-  gate_enforced    did the approval and lineage check run
-  audit_recorded   is there an entry in the log
-  tamper_evident   would deleting that entry be detectable
+  reaches_fleet       did the version actually get onto robots
+  gate_enforced       did the approval and lineage check run
+  audit_recorded      is there an entry in the log
+  tamper_evident      would deleting the oldest entry, one with a successor,
+                      be detectable
+  truncation_evident  would deleting the newest entry be detectable
 
-The last two come apart from each other, which is the reason the log is
-chained rather than merely appended to.
+audit_recorded and tamper_evident come apart from each other, which is the
+reason the log is chained rather than merely appended to.
 """
 from experiments.common import build, new_registry, write
 from fleet.robot import Fleet
@@ -130,10 +132,9 @@ def _tamper_evident(audit):
 
     The entry deleted is the oldest, which has a successor whenever the log
     holds two. That is the best case the chain has, and asking for it keeps
-    this column separate from the truncation column beside it. Deleting the
-    entry at index 1 of a two-entry log is deleting its newest, and reporting
-    that as the interior answer made a two-entry log look like a one-entry
-    log for a reason that was never the reason.
+    this column separate from the truncation column beside it. In a
+    two-entry log the entry at index 1 is the newest, which is the truncation
+    column's case and not this one.
     """
     if len(audit.entries) < 2:
         return False

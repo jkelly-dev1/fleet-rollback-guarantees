@@ -332,5 +332,22 @@
       "frames_per_robot_interval": 0.625,
       "unmeasured": null
     }
+  ],
+  "decide_sweep": [
+    {
+      "decide_frames": 30,
+      "fleet_frames_on_bad_model": 840,
+      "unmeasured": null
+    },
+    {
+      "decide_frames": 50,
+      "fleet_frames_on_bad_model": 960,
+      "unmeasured": null
+    },
+    {
+      "decide_frames": 70,
+      "fleet_frames_on_bad_model": 1080,
+      "unmeasured": null
+    }
   ]
 }

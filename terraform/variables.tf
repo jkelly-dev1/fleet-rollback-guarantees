@@ -48,7 +48,7 @@ variable "capacity_type" {
 }
 
 variable "artifact_retention_days" {
-  description = "Lifecycle expiry so an abandoned run stops costing money."
+  description = "Days a superseded artifact version is kept before it expires. The current version of an object does not expire."
   type        = number
   default     = 14
 }

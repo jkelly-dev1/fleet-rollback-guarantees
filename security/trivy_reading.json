@@ -1,7 +1,7 @@
 {
   "tool": "trivy",
   "image": "aquasec/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969",
-  "generated_at": "2026-10-20T16:34:14.803327806Z",
+  "generated_at": "2026-11-14T01:19:36.780689331Z",
   "total": 2,
   "by_severity": {
     "LOW": 2

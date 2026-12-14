@@ -1,0 +1,638 @@
+{
+  "inputs": {
+    "horizon": 1000,
+    "retry_every": 30,
+    "net_seed": 7,
+    "sweep_latency": 10,
+    "regions": 3,
+    "n_robots": 8,
+    "robots_per_region": [
+      3,
+      3,
+      2
+    ],
+    "region_of_robot": [
+      0,
+      1,
+      2,
+      0,
+      1,
+      2,
+      0,
+      1
+    ]
+  },
+  "reproduces_m1": {
+    "one_region": true,
+    "three_regions": true
+  },
+  "latency_sweep": [
+    {
+      "latency": 0,
+      "detect": 75,
+      "converge": 106,
+      "fleet_frames_on_bad_model": 960,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 0,
+        "r1": 0,
+        "r2": 0
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 10,
+      "detect": 75,
+      "converge": 106,
+      "fleet_frames_on_bad_model": 960,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 10
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 40,
+      "detect": 125,
+      "converge": 139,
+      "fleet_frames_on_bad_model": 1320,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 40,
+        "r1": 40,
+        "r2": 40
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 120,
+      "detect": 200,
+      "converge": 221,
+      "fleet_frames_on_bad_model": 1920,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 120,
+        "r1": 120,
+        "r2": 120
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 240,
+      "detect": 325,
+      "converge": 336,
+      "fleet_frames_on_bad_model": 2880,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 240,
+        "r1": 240,
+        "r2": 240
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    }
+  ],
+  "loss_sweep": [
+    {
+      "loss": 0.1,
+      "detect": 75,
+      "converge": 106,
+      "fleet_frames_on_bad_model": 960,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 10
+      },
+      "messages_dropped": 5,
+      "unmeasured": null
+    },
+    {
+      "loss": 0.3,
+      "detect": 125,
+      "converge": 139,
+      "fleet_frames_on_bad_model": 1320,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 40,
+        "r1": 40,
+        "r2": 10
+      },
+      "messages_dropped": 12,
+      "unmeasured": null
+    },
+    {
+      "loss": 0.5,
+      "detect": 125,
+      "converge": 130,
+      "fleet_frames_on_bad_model": 840,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 5,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 130,
+        "r2": 10
+      },
+      "messages_dropped": 27,
+      "unmeasured": null
+    }
+  ],
+  "partition_sweep": [
+    {
+      "partition": 0,
+      "detect": 75,
+      "converge": 106,
+      "fleet_frames_on_bad_model": 960,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 10
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "partition": 250,
+      "detect": 75,
+      "converge": 346,
+      "fleet_frames_on_bad_model": 1440,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 280
+      },
+      "messages_dropped": 9,
+      "unmeasured": null
+    },
+    {
+      "partition": 500,
+      "detect": 75,
+      "converge": 586,
+      "fleet_frames_on_bad_model": 1920,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 520
+      },
+      "messages_dropped": 17,
+      "unmeasured": null
+    },
+    {
+      "partition": 1000,
+      "detect": 75,
+      "converge": 1066,
+      "fleet_frames_on_bad_model": 2880,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 1030
+      },
+      "messages_dropped": 34,
+      "unmeasured": null
+    },
+    {
+      "partition": 2000,
+      "detect": 75,
+      "converge": 2137,
+      "fleet_frames_on_bad_model": 4920,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 2020
+      },
+      "messages_dropped": 67,
+      "unmeasured": null
+    }
+  ],
+  "promote_delay_sweep": [
+    {
+      "latency": 10,
+      "promote_delay": 60,
+      "ordered": true,
+      "detect": 75,
+      "converge": 106,
+      "fleet_frames_on_bad_model": 960,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 10
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 10,
+      "promote_delay": 60,
+      "ordered": false,
+      "detect": 75,
+      "converge": 106,
+      "fleet_frames_on_bad_model": 960,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 10
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 10,
+      "promote_delay": 120,
+      "ordered": true,
+      "detect": 75,
+      "converge": 106,
+      "fleet_frames_on_bad_model": 960,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 10
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 10,
+      "promote_delay": 120,
+      "ordered": false,
+      "detect": 75,
+      "converge": 106,
+      "fleet_frames_on_bad_model": 960,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 10
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 10,
+      "promote_delay": 180,
+      "ordered": true,
+      "detect": 75,
+      "converge": 106,
+      "fleet_frames_on_bad_model": 960,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 10
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 10,
+      "promote_delay": 180,
+      "ordered": false,
+      "detect": 75,
+      "converge": 106,
+      "fleet_frames_on_bad_model": 960,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 1,
+      "replica_relapse_frames": 20,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 10
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 10,
+      "promote_delay": 360,
+      "ordered": true,
+      "detect": 75,
+      "converge": 106,
+      "fleet_frames_on_bad_model": 960,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 10
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 10,
+      "promote_delay": 360,
+      "ordered": false,
+      "detect": 75,
+      "converge": 106,
+      "fleet_frames_on_bad_model": 960,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 1,
+      "replica_relapse_frames": 20,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 10
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 10,
+      "promote_delay": 600,
+      "ordered": true,
+      "detect": 75,
+      "converge": 106,
+      "fleet_frames_on_bad_model": 960,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 10
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 10,
+      "promote_delay": 600,
+      "ordered": false,
+      "detect": 75,
+      "converge": 106,
+      "fleet_frames_on_bad_model": 960,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 1,
+      "replica_relapse_frames": 20,
+      "rollback_applied_after": {
+        "r0": 10,
+        "r1": 10,
+        "r2": 10
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 120,
+      "promote_delay": 60,
+      "ordered": true,
+      "detect": 200,
+      "converge": 221,
+      "fleet_frames_on_bad_model": 1920,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 120,
+        "r1": 120,
+        "r2": 120
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 120,
+      "promote_delay": 60,
+      "ordered": false,
+      "detect": 200,
+      "converge": 221,
+      "fleet_frames_on_bad_model": 1920,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 120,
+        "r1": 120,
+        "r2": 120
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 120,
+      "promote_delay": 120,
+      "ordered": true,
+      "detect": 200,
+      "converge": 221,
+      "fleet_frames_on_bad_model": 1920,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 120,
+        "r1": 120,
+        "r2": 120
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 120,
+      "promote_delay": 120,
+      "ordered": false,
+      "detect": 200,
+      "converge": 221,
+      "fleet_frames_on_bad_model": 1920,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 120,
+        "r1": 120,
+        "r2": 120
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 120,
+      "promote_delay": 180,
+      "ordered": true,
+      "detect": 200,
+      "converge": 221,
+      "fleet_frames_on_bad_model": 1920,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 120,
+        "r1": 120,
+        "r2": 120
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 120,
+      "promote_delay": 180,
+      "ordered": false,
+      "detect": 200,
+      "converge": 221,
+      "fleet_frames_on_bad_model": 1920,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 120,
+        "r1": 120,
+        "r2": 120
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 120,
+      "promote_delay": 360,
+      "ordered": true,
+      "detect": 200,
+      "converge": 221,
+      "fleet_frames_on_bad_model": 1920,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 120,
+        "r1": 120,
+        "r2": 120
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 120,
+      "promote_delay": 360,
+      "ordered": false,
+      "detect": 200,
+      "converge": 221,
+      "fleet_frames_on_bad_model": 1920,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 1,
+      "replica_relapse_frames": 10,
+      "rollback_applied_after": {
+        "r0": 120,
+        "r1": 120,
+        "r2": 120
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 120,
+      "promote_delay": 600,
+      "ordered": true,
+      "detect": 200,
+      "converge": 221,
+      "fleet_frames_on_bad_model": 1920,
+      "relapse_frames": 0,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 0,
+      "replica_relapse_frames": 0,
+      "rollback_applied_after": {
+        "r0": 120,
+        "r1": 120,
+        "r2": 120
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    },
+    {
+      "latency": 120,
+      "promote_delay": 600,
+      "ordered": false,
+      "detect": 200,
+      "converge": 221,
+      "fleet_frames_on_bad_model": 2400,
+      "relapse_frames": 480,
+      "robots_that_ran_bad_model": 8,
+      "replica_relapses": 1,
+      "replica_relapse_frames": 240,
+      "rollback_applied_after": {
+        "r0": 120,
+        "r1": 120,
+        "r2": 120
+      },
+      "messages_dropped": 0,
+      "unmeasured": null
+    }
+  ]
+}

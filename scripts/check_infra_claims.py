@@ -45,6 +45,7 @@ are pinned.
 import collections.abc
 import hashlib
 import pathlib
+import posixpath
 import re
 import sys
 
@@ -74,6 +75,116 @@ def _text(rel):
     return (ROOT / rel).read_text()
 
 
+#: `set +<flags>`, `set +o <option>` or `shopt -u -o <option>` at the start of
+#: any command: the line's start, or after ;, &, |, an opening parenthesis or a
+#: reserved word.
+_ERREXIT_OFF = re.compile(
+    r"(?:^|[;&|(]|\b(?:then|do|else)\b)\s*(?:set\s+\+[a-z]|set\s+\+o\b|shopt\s+-u\s+-o\b)", re.M)
+
+
+def _code_before_comment(line, start):
+    """`line` up to an unquoted "#" that begins a word, as bash reads a
+    comment: outside single and double quotes and not after a backslash, at
+    the start of the line or after an unescaped blank or one of ;&|()<>. A
+    character after a backslash is part of the word. `start` says whether
+    the line begins a word (a command line, or a continuation of text that
+    ends at a word break). A quote still open at the end of the line (a
+    backslash ending a line inside double quotes included) raises
+    ValueError: a quote that spans lines is not read here. $'...' is a quote
+    in which a backslash escapes the next character. A "#" that would begin
+    a comment inside $(...), ${...}, <(...), >(...) or backticks raises
+    ValueError: a comment inside a substitution is not read here. The ")"
+    that closes a substitution does not end the word, so a "#" right after
+    it is part of the word; a "#" after any other ")" begins a comment. An
+    unquoted "<<" (a heredoc, whose body lines are not read here) raises
+    ValueError, and so does a "#" that would begin a comment anywhere on a
+    line whose substitution holds a quote or a case pattern: a ")" there
+    may or may not close it, and that is not read here."""
+    quote, i, escaped, depth, tick, closed, unread = None, 0, -1, 0, False, -1, False
+    while i < len(line):
+        c = line[i]
+        if depth and (c in "'\"" or re.match(r"(?<![\w-])case(?![\w-])", line[i:i + 5])
+                      and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] in "_-"))):
+            unread = True
+        if quote == "'":
+            quote = None if c == "'" else quote
+        elif quote == "$'":
+            if c == "\\":
+                i += 2
+                continue
+            quote = None if c == "'" else quote
+        elif c == "\\":
+            escaped = i + 1
+            i += 2
+            continue
+        elif c == "$" and line[i + 1:i + 2] in ("(", "{"):
+            depth += 1
+            i += 2
+            continue
+        elif c in "<>" and line[i + 1:i + 2] == "(" and quote is None:
+            depth += 1
+            i += 2
+            continue
+        elif c == "<" and line[i + 1:i + 2] == "<" and quote is None:
+            raise ValueError("a shell script holds a heredoc, which is not read here")
+        elif c == "$" and line[i + 1:i + 2] == "'" and quote is None:
+            quote = "$'"
+            i += 2
+            continue
+        elif c == "`":
+            tick = not tick
+        elif depth and c in "({":
+            depth += 1
+        elif depth and c in ")}":
+            depth -= 1
+            closed = i if depth == 0 else closed
+        elif quote == '"':
+            quote = None if c == '"' else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and ((i == 0 and start) or (
+                i > 0 and i - 1 not in (escaped, closed) and line[i - 1] in " \t;&|()<>")):
+            if depth or tick:
+                raise ValueError("a shell script holds a comment inside a substitution, which is not read here")
+            if unread:
+                raise ValueError("a shell script holds a comment after a substitution holding a quote or a "
+                                 "case pattern, which is not read here")
+            return line[:i]
+        i += 1
+    if quote is not None:
+        raise ValueError("a shell script holds a quote that spans lines, which is not read here")
+    return line
+
+
+def _shell_code_lines(text, keep_trailing_comments=False):
+    """A shell script's command lines as bash reads them: split at "\n"; a
+    line whose first non-blank is "#" is a comment; a code line ending,
+    before any comment, in an odd number of backslashes is joined to the
+    next with the pair deleted, and the joined text is read as one line, so
+    a "#" there begins a comment exactly where it would on one line; a
+    backslash inside a comment continues nothing. A quote that spans lines
+    raises ValueError. With `keep_trailing_comments`, a line that a comment
+    ends is returned with its comment."""
+    out, held = [], None
+    for raw in text.split("\n"):
+        if held is None and raw.lstrip(" \t").startswith("#"):
+            continue
+        joined = (held or "") + raw
+        code = _code_before_comment(joined, True)
+        if code != joined:
+            out.append(joined if keep_trailing_comments else code)
+            held = None
+            continue
+        if (len(joined) - len(joined.rstrip("\\"))) % 2:
+            held = joined[:-1]
+            continue
+        out.append(joined)
+        held = None
+    if held is not None:
+        out.append(held)
+    return out
+
+
 def _paths(pattern):
     """Repo-relative matches for `pattern`, from the disk AND from _CREATED.
 
@@ -98,6 +209,38 @@ def _workflow_files():
                   | set(_paths(".github/workflows/*.yaml")))
 
 
+def _workflow_uses(rel):
+    """Every `uses` value in a workflow, read as YAML the way GitHub reads it,
+    so a quoted key or a value on a later line is a `uses` like any other."""
+    try:
+        docs = list(yaml.load_all(_text(rel), Loader=_StrictLoader))
+    except yaml.YAMLError as e:
+        raise ValueError("%s is not YAML this checker can read: %s" % (rel, e))
+    out = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "uses":
+                    out.append(value if isinstance(value, str) else repr(value))
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    walk(docs)
+    return out
+
+
+# A version as a pin comment writes one, first in the comment or after the
+# tool's name: `# v4`, `# v7.0.1`, `# trivy 0.74.0`, `# 3.1`. A bare number
+# needs a dot or a leading `v`, since `# step 1` names no version. Four or
+# more leading digits make a number a date, and a number further into the
+# comment, such as a path segment in a URL, is not the pin's version.
+_VERSION_COMMENT = re.compile(
+    r"#\s*(?:[A-Za-z][\w.-]*\s+)?"
+    r"(?:v(?!\d{4})\d+(?:\.\d+){0,3}|(?!\d{4})\d+(?:\.\d+){1,3})(?![\w.])")
+
+
 def _k8s_manifests():
     """Every manifest in k8s/, BOTH YAML EXTENSIONS.
 
@@ -108,6 +251,14 @@ def _k8s_manifests():
     instead of going unread.
     """
     return sorted(set(_paths("k8s/*.yaml")) | set(_paths("k8s/*.yml")))
+
+
+def _whole(body, name, rhs):
+    """Whether `name` is assigned exactly once in `body`, to `rhs` and
+    nothing more on its line: a prefix of the right expression followed by
+    `|| true` is a different expression."""
+    got = re.findall(r"(?m)^[ \t]*%s[ \t]*=[ \t]*(.*?)[ \t]*$" % re.escape(name), body)
+    return got == [rhs]
 
 
 def _tf(rel):
@@ -218,17 +369,198 @@ def _terraform_tf():
     it. On disk such a predicate is correct; what it cannot do is be SHOWN to
     be, and shown is what this file means by an invariant.
 
-    The provider cache is excluded: `terraform/.terraform/` holds vendored
-    module source, which is not a declaration this repository makes.
+    The provider cache is excluded: a directory NAMED `.terraform` holds
+    vendored module source, which is not a declaration this repository makes.
+    The test is on whole path components, so a directory whose name merely
+    ends in ".terraform" is read like any other.
     """
     return [rel for rel in _paths("*.tf")
-            if rel.startswith("terraform/") and ".terraform/" not in rel]
+            if rel.startswith("terraform/")
+            and ".terraform" not in rel.split("/")]
 
 
 def _flat(s):
     """Collapse whitespace, and drop comment markers so a promise written as a
     Terraform comment reads the same as one written as prose."""
     return re.sub(r"\s+", " ", re.sub(r"(?m)^\s*#\s?", "", s))
+
+
+def _string_braces_masked(text):
+    """`text` with every brace inside a double-quoted string, interpolations
+    and template directives included, replaced by `_`: the same length, so an
+    index into one is an index into the other, and a brace a string holds
+    cannot open or close a block. `${` and `%{` open code in which a quote
+    starts a nested string; the escapes `$${` and `%%{` are literal text.
+    Read it on comment-blanked text."""
+    out, stack, i, n = list(text), [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if not stack:
+            if c == '"':
+                stack.append(None)
+            i += 1
+        elif stack[-1] is None:
+            if c == "\\":
+                for k in (i, i + 1):
+                    if k < n and text[k] in "{}":
+                        out[k] = "_"
+                i += 2
+            elif text.startswith("$${", i) or text.startswith("%%{", i):
+                out[i + 2] = "_"
+                i += 3
+            elif text.startswith("${", i) or text.startswith("%{", i):
+                out[i + 1] = "_"
+                stack.append(0)
+                i += 2
+            elif c == '"':
+                stack.pop()
+                i += 1
+            else:
+                if c in "{}":
+                    out[i] = "_"
+                i += 1
+        else:
+            end = _code_comment_end(text, i)
+            if end is not None:
+                for k in range(i, end):
+                    if text[k] in '{}"':
+                        out[k] = "_"
+                i = end
+                continue
+            if c == '"':
+                stack.append(None)
+            elif c == "{":
+                out[i] = "_"
+                stack[-1] += 1
+            elif c == "}":
+                out[i] = "_"
+                if stack[-1]:
+                    stack[-1] -= 1
+                else:
+                    stack.pop()
+            i += 1
+    return "".join(out)
+
+
+def _code_comment_end(text, j):
+    """In the code of an interpolation or template directive: the index just
+    past the comment that starts at `j`, or None when none starts there.
+    `#` and `//` run to the end of the line and `/* */` to its close, as at
+    the top level, so a quote or brace inside one is comment text. A heredoc
+    there raises: it is not read inside a string."""
+    if text[j] == "#" or text.startswith("//", j):
+        k = text.find("\n", j)
+        return len(text) if k == -1 else k
+    if text.startswith("/*", j):
+        k = text.find("*/", j + 2)
+        return len(text) if k == -1 else k + 2
+    if text.startswith("<<", j):
+        raise ValueError("a heredoc inside an interpolation or template "
+                         "directive at index %d is not read" % j)
+    return None
+
+
+def _string_end(text, i, comments=None):
+    """The index just past the double-quoted string whose opening quote is
+    at `i`, or len(text) when it is not closed. `${` and `%{` open code, in
+    which braces nest, a quote starts a nested string and a comment is
+    skipped (`_code_comment_end`); the escapes `$${` and `%%{` and a
+    backslash escape are literal text. The same grammar as
+    `_string_braces_masked`. Each skipped comment's (start, end) is appended
+    to `comments` when it is given."""
+    stack, j, n = [None], i + 1, len(text)
+    while j < n and stack:
+        c = text[j]
+        if stack[-1] is None:
+            if c == "\\":
+                j += 2
+            elif text.startswith("$${", j) or text.startswith("%%{", j):
+                j += 3
+            elif text.startswith("${", j) or text.startswith("%{", j):
+                stack.append(0)
+                j += 2
+            else:
+                if c == '"':
+                    stack.pop()
+                j += 1
+        else:
+            end = _code_comment_end(text, j)
+            if end is not None:
+                if comments is not None:
+                    comments.append((j, end))
+                j = end
+                continue
+            if c == '"':
+                stack.append(None)
+            elif c == "{":
+                stack[-1] += 1
+            elif c == "}":
+                if stack[-1]:
+                    stack[-1] -= 1
+                else:
+                    stack.pop()
+            j += 1
+    return min(j, n)
+
+
+def the_image_repository_uses_the_stack_key():
+    """The one ECR repository is encrypted with the stack's customer managed
+    key: one encryption block, type KMS, the key named, each line whole."""
+    repos = [c for rel in _terraform_tf()
+             for _, c in _hcl_blocks(_tf(rel), "resource", "aws_ecr_repository")]
+    if len(repos) != 1:
+        return False
+    enc = _inner_blocks(repos[0], "encryption_configuration")
+    return (len(enc) == 1 and _whole(enc[0], "encryption_type", '"KMS"')
+            and _whole(enc[0], "kms_key", "aws_kms_key.this.arn"))
+
+
+# The only lines in the stack that branch or compare, whitespace-normalized,
+# with how many times each occurs. Every predicate reads an argument as text,
+# and an operator after the expected text (`"Enabled" == "" ? "Enabled" :
+# "Suspended"`, `[...] == null ? null : ["*"]`, `true && false`) makes the
+# argument another expression whose value the text before it does not decide.
+_BRANCHES_ALLOWED = {
+    ("terraform/modules/cluster/main.tf",
+     "endpoint_public_access = length(var.public_access_cidrs) > 0"): 1,
+    ("terraform/modules/identity/main.tf",
+     "count = var.create_overpermissive_role ? 1 : 0"): 2,
+    ("terraform/versions.tf", 'required_version = ">= 1.5.0"'): 1,
+    ("terraform/versions.tf", 'version = "~> 5.60"'): 1,
+    ("terraform/versions.tf", 'version = "~> 4.0"'): 1,
+}
+_SPLIT_FOR = re.compile(r"(?<![\w.])for\s+\w+(?:\s*,\s*\w+)?\s+in\b")
+_BRANCHING = re.compile(r"\?|\|\||&&|==|!=|!|(?<![<=])>(?!>)|(?<!<)<(?!<)"
+                        r"|(?<![\w.])for\s+\w+(?:\s*,\s*\w+)?\s+in\b|%\{")
+
+
+def no_argument_in_the_stack_branches_or_compares_but_the_listed_ones():
+    """Outside comments, a conditional, a logical operator, a comparison, a
+    for-expression (whose `if` filters) or a template directive appears only
+    on the lines listed in _BRANCHES_ALLOWED, each as often as listed."""
+    seen = {}
+    for rel in _terraform_tf():
+        text = _tf(rel)
+        lines = text.split("\n")
+        # A for-expression may break its line anywhere inside its brackets;
+        # the line it starts on is the one that branches.
+        split_for = {text.count("\n", 0, m.start()) for m in _SPLIT_FOR.finditer(text)
+                     if "\n" in m.group(0)}
+        for k, line in enumerate(lines):
+            if _BRANCHING.search(line) or k in split_for:
+                key = (rel, " ".join(line.split()))
+                seen[key] = seen.get(key, 0) + 1
+    return seen == _BRANCHES_ALLOWED
+
+
+def _closing_brace(text, at):
+    """The index of the brace that closes the one at `at`, or None."""
+    depth = 0
+    for i in range(at, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        if depth == 0:
+            return i
+    return None
 
 
 def _block(body, opener):
@@ -241,7 +573,26 @@ def _block(body, opener):
     return rest[:end if end != -1 else len(rest)]
 
 
-_HEREDOC_OPEN = re.compile(r"<<-?([A-Za-z_]\w*)")
+_HEREDOC_OPEN = re.compile(r"<<-?([A-Za-z_][A-Za-z0-9_-]*)")
+#: The characters Go's bytes.TrimSpace removes, which is how HCL finds a
+#: heredoc's closing marker: Unicode white space, without \x1c-\x1f.
+_HCL_SPACE = "".join(ch for ch in map(chr, range(0x3001))
+                     if ch.isspace() and ch not in "\x1c\x1d\x1e\x1f")
+
+
+def _opens_a_template(line):
+    """Whether `line` opens an interpolation or a directive, read left to
+    right as HCL reads it: `$${` and `%%{` are escapes and consume three
+    characters, any other `$` or `%` one."""
+    k = 0
+    while k < len(line):
+        if line.startswith(("$${", "%%{"), k):
+            k += 3
+        elif line.startswith(("${", "%{"), k):
+            return True
+        else:
+            k += 1
+    return False
 
 
 def _skip_heredoc(text, i):
@@ -256,11 +607,18 @@ def _skip_heredoc(text, i):
 
     The terminator is a line whose stripped content is the tag, which is what
     `<<-` indentation means; the unterminated case runs to end of text, which
-    is what terraform does with it too.
+    is what terraform does with it too. A tag that is not ASCII, and a body
+    holding `${` or `%{` (whose code can hold the tag itself), raise
+    ValueError: the scanner cannot end those where terraform does.
     """
     m = _HEREDOC_OPEN.match(text, i)
     if not m:
+        if re.match(r"<<-?[^\s\x00-\x7f]", text[i:i + 4]):
+            raise ValueError("a heredoc tag at index %d that is not ASCII is not read" % i)
         return None
+    if m.end() < len(text) and not text[m.end()].isspace():
+        raise ValueError("a heredoc tag at index %d holds a character this scanner "
+                         "does not read" % i)
     line_end = text.find("\n", m.end())
     if line_end == -1:
         return len(text)
@@ -268,8 +626,11 @@ def _skip_heredoc(text, i):
     while j < len(text):
         end = text.find("\n", j)
         body = text[j:] if end == -1 else text[j:end]
-        if body.strip() == tag:
+        if body.strip(_HCL_SPACE) == tag:
             return len(text) if end == -1 else end
+        if _opens_a_template(body):
+            raise ValueError("a heredoc at index %d holds an interpolation or "
+                             "directive, whose code this scanner does not read" % i)
         if end == -1:
             return len(text)
         j = end + 1
@@ -366,41 +727,25 @@ def _without_hcl_comments(text):
                 i = end
                 continue
         if c == '"':
-            # Interpolation nests, and a string inside it is still a string.
-            # `"${replace(var.name, "/*", "")}-artifacts"` is legal HCL, and a
+            # Interpolation and template directives nest, and a string inside
+            # them is still a string. `"${replace(var.name, "/*", "")}-x"` and
+            # `"%{ if var.name == "/*" }x%{ endif }"` are legal HCL, and a
             # scanner that ended the outer string at the first inner quote
-            # would resume at `/*` and blank the rest of the FILE as a block
-            # comment, so a predicate would report a violation about text it
-            # had erased, a definite finding about a target it never examined.
-            #
-            # `${` opens a nested context and `}` closes it, and only a
-            # quote at depth 0 ends the string.
-            j, depth = i + 1, 0
-            while j < n:
-                if text[j] == "\\":
-                    j += 2
-                    continue
-                if text[j:j + 2] == "${":
-                    depth += 1
-                    j += 2
-                    continue
-                if depth and text[j] == "}":
-                    depth -= 1
-                    j += 1
-                    continue
-                if text[j] == '"':
-                    if depth == 0:
-                        break
-                    # A nested string: skip it whole, so a marker inside it
-                    # cannot be read as a comment either.
-                    j += 1
-                    while j < n and text[j] != '"':
-                        j += 2 if text[j] == "\\" else 1
-                    j += 1
-                    continue
-                j += 1
-            out.append(text[i:j + 1])
-            i = j + 1
+            # would resume at `/*` and blank live text as a comment. The
+            # escape `$${` is literal text: read as an interpolation, it would
+            # carry the string past its closing quote and copy a commented-out
+            # line through as live. _string_end reads all of these, and a
+            # comment inside an interpolation is blanked like any other.
+            spans = []
+            j = _string_end(text, i, spans)
+            piece, at = [], i
+            for lo, hi in spans:
+                piece.append(text[at:lo])
+                piece.append("".join("\n" if ch == "\n" else " " for ch in text[lo:hi]))
+                at = hi
+            piece.append(text[at:j])
+            out.append("".join(piece))
+            i = j
         elif c == "#" or text[i:i + 2] == "//":
             j = text.find("\n", i)
             j = n if j == -1 else j
@@ -432,7 +777,9 @@ def _variable(name):
 # --- the predicates ------------------------------------------------------
 
 def public_endpoint_is_off_by_default():
-    """The default is empty AND the module wiring follows the variable.
+    """The default is empty AND the module wiring follows the variable, read
+    whole: the endpoint is public exactly when a CIDR is listed, it admits
+    exactly the listed CIDRs, and private access stays on.
 
     The default alone says nothing. A literal in the module turns the endpoint
     on unconditionally while `default = []` still reads exactly as before, and
@@ -446,12 +793,14 @@ def public_endpoint_is_off_by_default():
     # beside a default of ["0.0.0.0/0"].
     if _default_of("public_access_cidrs") != "[]":
         return False
-    wiring = re.search(r"(?<!\w)endpoint_public_access\s*=\s*(.+)",
-                       _tf("terraform/modules/cluster/main.tf"))
-    return wiring is not None and "var.public_access_cidrs" in wiring.group(1)
+    eks = _hcl_blocks(_tf("terraform/modules/cluster/main.tf"), "resource", "aws_eks_cluster")
+    return (len(eks) == 1
+            and _whole(eks[0][1], "endpoint_public_access", "length(var.public_access_cidrs) > 0")
+            and _whole(eks[0][1], "public_access_cidrs", "var.public_access_cidrs")
+            and _whole(eks[0][1], "endpoint_private_access", "true"))
 
 
-_HEREDOC = re.compile(r"<<-?(\w+)\s*$")
+_HEREDOC = re.compile(r"<<-?([A-Za-z_][\w-]*)\s*$")
 
 
 def _default_of(name):
@@ -476,9 +825,9 @@ def _default_of(name):
     """
     values = []
     pending = None
-    for line in _variable(name).splitlines():
+    for line in _variable(name).split("\n"):
         if pending is not None:
-            if line.strip() == pending:
+            if line.strip(_HCL_SPACE) == pending:
                 pending = None
             continue
         code = re.sub(r"#.*$", "", line)
@@ -503,6 +852,98 @@ def overpermissive_role_is_off_by_default():
     return _default_of("create_overpermissive_role") == "false"
 
 
+# What each identity-module argument is fed in the root call, and what each
+# of those module outputs names. The policies name `var.registry_table_arn`
+# and the rest, so a policy reads as the table it names only while these hold.
+IDENTITY_WIRING = {
+    "oidc_provider_arn": "module.cluster.oidc_provider_arn",
+    "oidc_provider_url": "module.cluster.oidc_provider_url",
+    "artifacts_bucket_arn": "module.storage.artifacts_bucket_arn",
+    "registry_table_arn": "module.storage.registry_table_arn",
+    "audit_table_arn": "module.storage.audit_table_arn",
+    "kms_key_arn": "module.storage.kms_key_arn",
+}
+OUTPUT_WIRING = {
+    "storage": {
+        "artifacts_bucket_arn": "aws_s3_bucket.artifacts.arn",
+        "registry_table_arn": "aws_dynamodb_table.registry.arn",
+        "audit_table_arn": "aws_dynamodb_table.audit.arn",
+        "kms_key_arn": "aws_kms_key.this.arn",
+    },
+    "cluster": {
+        "oidc_provider_arn": "aws_iam_openid_connect_provider.this.arn",
+        "oidc_provider_url":
+            'replace(aws_iam_openid_connect_provider.this.url, "https://", "")',
+    },
+}
+
+
+def _identity_module_is_wired():
+    """One identity module call, each argument in IDENTITY_WIRING fed exactly
+    that expression, and each module output in OUTPUT_WIRING declared once
+    with exactly that value."""
+    calls = [b for rel in _terraform_tf()
+             for n, b in _hcl_blocks(_tf(rel), "module") if n == "identity"]
+    if len(calls) != 1:
+        return False
+    for arg, want in IDENTITY_WIRING.items():
+        fed = re.findall(r"^\s*%s\s*=\s*(.+?)\s*$" % re.escape(arg),
+                         calls[0], re.M)
+        if fed != [want]:
+            return False
+    for module, outputs in OUTPUT_WIRING.items():
+        prefix = "terraform/modules/%s/" % module
+        declared = [(n, _output_value(b)) for rel in _terraform_tf()
+                    if rel.startswith(prefix)
+                    for n, b in _hcl_blocks(_tf(rel), "output")]
+        for name, want in outputs.items():
+            if [v for n, v in declared if n == name] != [want]:
+                return False
+    return True
+
+
+def _output_value(block):
+    """The `value` expression of an output block. A description or a
+    sensitive flag beside it is read past; any other argument, or a value
+    not on one line, raises ValueError."""
+    code = _without_hcl_comments(block)
+    lines = [ln.strip() for ln in code.split("\n") if ln.strip()]
+    values = [ln for ln in lines if re.match(r"value\s*=", ln)]
+    others = [ln for ln in lines if ln not in values]
+    if len(values) != 1 or any(
+            not re.match(r'(description\s*=\s*"[^"]*"|sensitive\s*=\s*(true|false))$',
+                         ln) for ln in others):
+        raise ValueError("an output holding an argument this check does not read")
+    return re.sub(r"^value\s*=\s*", "", values[0]).strip()
+
+
+_EFFECT_ARG = re.compile(r"(?<!\w)effect\s*=")
+_EFFECT_LINE = re.compile(r'^[ \t]*effect[ \t]*=[ \t]*"(Allow|Deny)"[ \t]*$', re.M)
+
+
+def _effect(statement):
+    """A `statement { }` block's own `effect`: "Allow" or "Deny".
+
+    Read from the statement's own argument line, at the statement's depth,
+    written as a literal. No `effect` at all is "Allow", the provider's
+    default. Any other text that assigns `effect` (an expression, a second
+    assignment, one inside a nested block or an object constructor) raises
+    ValueError: the effect cannot be read, which is not the same as Deny.
+    """
+    found = list(_EFFECT_ARG.finditer(statement))
+    if not found:
+        return "Allow"
+    line = _EFFECT_LINE.search(statement)
+    if len(found) != 1 or line is None or line.start(0) > found[0].start() \
+            or found[0].start() > line.end(0):
+        raise ValueError("a statement whose effect is not one literal "
+                         "argument cannot be checked")
+    before = _string_braces_masked(statement)[:found[0].start()]
+    if before.count("{") - before.count("}") != 1:
+        raise ValueError("an effect assignment inside a nested block")
+    return line.group(1)
+
+
 def trainer_cannot_write_the_approval_field():
     """Both halves: the attributes listed, and the operator that denies them.
 
@@ -511,17 +952,14 @@ def trainer_cannot_write_the_approval_field():
     whenever every attribute IS one of them, which permits exactly the write
     this separation exists to forbid. Reading the list alone cannot tell an
     allow from a deny.
+
+    The policy names its tables by variable, so the root call must feed each
+    variable the storage output of the same name, and that output must be
+    the resource of its name: _identity_module_is_wired.
     """
+    if not _identity_module_is_wired():
+        return False
     body = _tf("terraform/modules/identity/main.tf")
-    m = re.search(r'(?<!\w)test\s*=\s*"([^"]+)"\s*\n\s*variable\s*=\s*'
-                  r'"dynamodb:Attributes"\s*\n\s*values\s*=\s*\[([^\]]*)\]',
-                  body)
-    if m is None:
-        return False
-    listed = {v.strip().strip('"') for v in m.group(2).split(",") if v.strip()}
-    if m.group(1) != "ForAllValues:StringNotEquals" \
-            or not {"desired", "approved_by"} <= listed:
-        return False
     # Every Allow Statement is one of the three shapes the trainer needs,
     # read as a whitelist like the robot's and release's. A blacklist on one
     # action and one resource spelling misses every other write that reaches
@@ -532,12 +970,18 @@ def trainer_cannot_write_the_approval_field():
     # attribute, so the separation holds even beside an Allow added later.
     if not any(_denies_the_pointer_attributes(st) for st in statements):
         return False
+    if not any(_denies_partiql_writes(st) for st in statements):
+        return False
     for statement in statements:
-        if re.search(r'(?<!\w)effect\s*=\s*"Deny"', statement):
+        if _effect(statement) == "Deny":
             continue
         actions = _actions_in(statement)
         resources = _resources_in(statement)
-        conditioned = "dynamodb:Attributes" in statement
+        # The statement's OWN condition, and only that one: a PutItem on the
+        # registry is allowed only when no attribute written is a pointer.
+        conditioned = _conditions(statement) == [(
+            "ForAllValues:StringNotEquals", "dynamodb:Attributes",
+            POINTER_ATTRIBUTES)]
         if not any(resources == want and actions <= allowed
                    and (needs_condition is False or conditioned
                         or "dynamodb:PutItem" not in actions)
@@ -546,26 +990,67 @@ def trainer_cannot_write_the_approval_field():
     return True
 
 
+POINTER_ATTRIBUTES = frozenset({"desired", "approved_by"})
+
+
+def _conditions(statement):
+    """[(test, variable, frozenset(values))] for each `condition { }` block
+    of a statement, its three arguments read in any order. A block whose
+    arguments are not three literal strings and a literal list raises
+    ValueError: it cannot be checked, which is not the same as wrong."""
+    out = []
+    for m in re.finditer(r"(?<!\w)condition\s*\{([^{}]*)\}", statement):
+        inner = m.group(1)
+        args = dict(re.findall(r'(?m)^\s*(test|variable)\s*=\s*"([^"]*)"\s*$',
+                               inner))
+        vals = re.findall(r"(?m)^\s*values\s*=\s*\[([^\]]*)\][ \t]*$", inner)
+        rest = re.sub(r"(?m)^\s*values\s*=\s*\[[^\]]*\][ \t]*$", "", inner)
+        lines = [ln.strip() for ln in rest.split("\n") if ln.strip()]
+        if set(args) != {"test", "variable"} or len(vals) != 1 or len(lines) != 2:
+            raise ValueError("a condition block whose arguments are not a "
+                             "literal test, variable and values list")
+        items = [v.strip() for v in vals[0].split(",") if v.strip()]
+        if not all(len(v) >= 2 and v[0] == v[-1] == '"' for v in items):
+            raise ValueError("a condition whose values are not literals")
+        out.append((args["test"], args["variable"],
+                    frozenset(v.strip('"') for v in items)))
+    if len(out) != len(re.findall(r"(?<!\w)condition\s*\{", statement)):
+        raise ValueError("a condition block holding a nested block")
+    return out
+
+
 REGISTRY_WRITES = {"dynamodb:PutItem", "dynamodb:UpdateItem",
                    "dynamodb:BatchWriteItem", "dynamodb:DeleteItem"}
+
+# The item writes DynamoDB authorizes through PartiQL, apart from the four.
+PARTIQL_WRITES = {"dynamodb:PartiQLInsert", "dynamodb:PartiQLUpdate",
+                  "dynamodb:PartiQLDelete"}
+
+
+def _denies_partiql_writes(statement):
+    """An unconditioned Deny on the registry of every PartiQL write."""
+    return (_effect(statement) == "Deny"
+            and "condition" not in statement
+            and _resources_in(statement) == ["var.registry_table_arn"]
+            and PARTIQL_WRITES <= _actions_in(statement))
 
 
 def _denies_the_pointer_attributes(statement):
     """A Deny on every registry write action, conditioned on either pointer
     attribute being present (ForAnyValue, so one of them is enough)."""
-    if not re.search(r'(?<!\w)effect\s*=\s*"Deny"', statement):
+    if _effect(statement) != "Deny":
         return False
     if _resources_in(statement) != ["var.registry_table_arn"]:
         return False
     if not REGISTRY_WRITES <= _actions_in(statement):
         return False
-    m = re.search(r'(?<!\w)test\s*=\s*"([^"]+)"\s*\n\s*variable\s*=\s*'
-                  r'"dynamodb:Attributes"\s*\n\s*values\s*=\s*\[([^\]]*)\]',
-                  statement)
-    if m is None or m.group(1) != "ForAnyValue:StringEquals":
-        return False
-    listed = {v.strip().strip('"') for v in m.group(2).split(",") if v.strip()}
-    return {"desired", "approved_by"} <= listed
+    # Exactly this one condition: IAM ANDs a statement's conditions, so a
+    # second one narrows when the Deny applies.
+    conds = _conditions(statement)
+    return (len(conds) == 1
+            and conds[0][:2] == ("ForAnyValue:StringEquals",
+                                 "dynamodb:Attributes")
+            and POINTER_ATTRIBUTES <= conds[0][2])
 
 
 # (resources exactly, actions allowed, PutItem needs the attribute condition)
@@ -580,8 +1065,10 @@ TRAINER_SHAPES = (
 
 def _policy_statements(body, opener):
     """The `statement { ... }` blocks of the one policy document under
-    `opener`, comments blanked. A `dynamic` statement block is refused,
-    because its contents are generated and not readable here."""
+    `opener`, comments blanked, read up to the document's own closing brace
+    with every brace inside a quoted string skipped. A `dynamic` statement
+    block is refused, because its contents are generated and not readable
+    here."""
     chunk = _without_hcl_comments(body[body.index(opener):])
     nxt = chunk.find(DOC, len(DOC))
     if nxt != -1:
@@ -591,18 +1078,26 @@ def _policy_statements(body, opener):
         chunk = chunk[:stop]
     if re.search(r'dynamic\s+"statement"', chunk):
         raise ValueError("a dynamic statement block cannot be read as text")
+    # A heredoc body is text at any depth: an `effect` line or a whole
+    # `statement { }` inside one reads as policy that terraform never sees.
+    if re.search(r"<<-?[ \t]*[\"']?[A-Za-z_]", chunk):
+        raise ValueError("a heredoc inside a policy document cannot be read as text")
     if re.search(r"(source|override)_policy_documents\s*=", chunk):
         raise ValueError("this document merges another, and IAM evaluates "
                          "the merge")
+    masked = _string_braces_masked(chunk)
+    first = masked.find(DOC)
+    if first != -1:
+        end = _closing_brace(masked, masked.find("{", first + len(DOC)))
+        if end is None:
+            raise ValueError("a policy document whose braces do not close")
+        chunk, masked = chunk[:end + 1], masked[:end + 1]
     out = []
-    for m in re.finditer(r"(?<!\w)statement\s*\{", chunk):
-        depth, i = 0, m.end() - 1
-        while i < len(chunk):
-            depth += {"{": 1, "}": -1}.get(chunk[i], 0)
-            if depth == 0:
-                break
-            i += 1
-        out.append(chunk[m.start():i + 1])
+    for m in re.finditer(r"(?<!\w)statement\s*\{", masked):
+        end = _closing_brace(masked, m.end() - 1)
+        if end is None:
+            raise ValueError("a statement whose braces do not close")
+        out.append(chunk[m.start():end + 1])
     if not out:
         raise ValueError("no statement block found in " + opener)
     return out
@@ -612,8 +1107,14 @@ def _resources_in(statement):
     """The literal items of a statement's `resources` list, or ValueError."""
     if re.search(r"\bnot_resources\b", statement):
         raise ValueError("inverted `not_resources` cannot be read as a set")
-    m = re.search(r"(?<!\w)resources\s*=\s*\[([^\]]*)\]", statement)
-    if m is None:
+    # The list is the WHOLE right-hand side, assigned once: a list followed
+    # by an operator, `[...] == null ? null : ["*"]`, is another expression,
+    # and reading its first list would report the resources of text terraform
+    # discards.
+    assigned = re.findall(r"(?<!\w)resources\s*=", statement)
+    m = re.search(r"(?<!\w)resources\s*=\s*\[([^\]]*)\][ \t]*(?:\n|$)",
+                  statement)
+    if m is None or len(assigned) != 1:
         raise ValueError("unreadable resources expression")
     return [r.strip() for r in m.group(1).split(",") if r.strip()]
 
@@ -693,8 +1194,7 @@ def _actions_in(chunk):
                          "statement does NOT cover, and the set it allows "
                          "cannot be read from this text" % m.group(0))
     # `(?<!\w)` AND NOT `\b`: a word boundary does not fall between `_` and
-    # `a`, so `\bactions` matches inside `not_actions`. This is the same shape
-    # as the `\bwalk` / "walked" trap the selfcheck rules name.
+    # `a`, so `\bactions` matches inside `not_actions`.
     for m in re.finditer(r"(?<!\w)actions\s*=\s*(\S.*)", chunk):
         value = m.group(1).strip()
         if value.startswith("["):
@@ -702,6 +1202,12 @@ def _actions_in(chunk):
             if end == -1:
                 raise ValueError("unterminated actions list: " + value[:40])
             inner = chunk[m.start(1) + 1:end]
+            # The list is the whole right-hand side. `["s3:GetObject"] ==
+            # null ? null : ["s3:*"]` allows what follows the operator.
+            eol = chunk.find("\n", end)
+            if chunk[end + 1:len(chunk) if eol == -1 else eol].strip():
+                raise ValueError("an actions list followed by more expression: "
+                                 + value[:40])
             items = [a.strip() for a in inner.split(",") if a.strip()]
             # Every element must be a quoted literal. `[for a in
             # local.robot_actions : a]`, `[var.x]` and `[tolist(...)]` are all
@@ -744,10 +1250,55 @@ def the_robot_has_no_write_anywhere():
     # and it cannot be forged by a comment because comments are blanked first.
     allowed = _policy_actions(_tf("terraform/modules/identity/main.tf"),
                               'data "aws_iam_policy_document" "robot"')
-    return bool(allowed) and allowed <= READS
+    return bool(allowed) and allowed <= READS and _statements_fit(
+        '%s "robot"' % DOC, ROBOT_SHAPES)
 
 
-RELEASE_ALLOWED = {"dynamodb:PutItem", "dynamodb:GetItem"}
+# (resources exactly, actions allowed) for each statement the robot and the
+# release identity hold. The actions alone say nothing about which table or
+# bucket they reach.
+ROBOT_SHAPES = (
+    (['"${var.artifacts_bucket_arn}/models/*"'], {"s3:GetObject"}),
+    (["var.registry_table_arn"], {"dynamodb:GetItem", "dynamodb:Query"}),
+    (["var.kms_key_arn"], {"kms:Decrypt"}),
+)
+RELEASE_SHAPES = (
+    (["var.registry_table_arn"], {"dynamodb:PutItem", "dynamodb:GetItem"}),
+    (["var.audit_table_arn"], {"dynamodb:PutItem"}),
+)
+
+# The tables' key, held only for calls DynamoDB makes on the caller's behalf.
+VIA_DYNAMODB = [("StringLike", "kms:ViaService",
+                 frozenset({"dynamodb.*.amazonaws.com"}))]
+
+
+def _is_table_key_decrypt(statement):
+    """An Allow of kms:Decrypt alone on the stack key, conditioned on
+    kms:ViaService being DynamoDB and on nothing else."""
+    return (_effect(statement) == "Allow"
+            and _actions_in(statement) == {"kms:Decrypt"}
+            and _resources_in(statement) == ["var.kms_key_arn"]
+            and _conditions(statement) == VIA_DYNAMODB)
+
+
+def _statements_fit(opener, shapes, table_key=False):
+    """Every statement of the document under `opener` is an Allow matching
+    one shape: its resources exactly, its actions within that shape's. With `table_key`, one statement may instead be the tables'
+    key through DynamoDB (_is_table_key_decrypt)."""
+    for statement in _policy_statements(
+            _tf("terraform/modules/identity/main.tf"), opener):
+        if table_key and _is_table_key_decrypt(statement):
+            continue
+        if _effect(statement) != "Allow":
+            return False
+        actions, resources = _actions_in(statement), _resources_in(statement)
+        if not any(resources == exact and actions <= allowed
+                   for exact, allowed in shapes):
+            return False
+    return True
+
+
+RELEASE_ALLOWED = {"dynamodb:PutItem", "dynamodb:GetItem", "kms:Decrypt"}
 
 
 def the_release_identity_cannot_write_artifacts():
@@ -761,7 +1312,8 @@ def the_release_identity_cannot_write_artifacts():
     """
     allowed = _policy_actions(_tf("terraform/modules/identity/main.tf"),
                               'data "aws_iam_policy_document" "release"')
-    return bool(allowed) and allowed <= RELEASE_ALLOWED
+    return bool(allowed) and allowed <= RELEASE_ALLOWED and _statements_fit(
+        '%s "release"' % DOC, RELEASE_SHAPES, table_key=True)
 
 
 # --- what terraform/outputs.tf SAYS, against what the policies DO ---------
@@ -835,9 +1387,8 @@ def _hcl_blocks(body, kind, subtype=None):
                     i = _resume_at(skip, i, "brace counter")
                     continue
             if c == '"':
-                i += 1
-                while i < len(body) and body[i] != '"':
-                    i += 2 if body[i] == "\\" else 1
+                i = _string_end(body, i)
+                continue
             elif c == "#" or body[i:i + 2] == "//":
                 nl = body.find("\n", i)
                 i = len(body) if nl == -1 else nl
@@ -854,6 +1405,31 @@ def _hcl_blocks(body, kind, subtype=None):
                     out.append((m.group(1), body[start:i]))
                     break
             i += 1
+    return out
+
+
+def _locals_bodies(body):
+    """The inner text of every `locals { }` block, brace-matched, one-line
+    form included, read on comment-blanked text. A brace inside a string or
+    a heredoc body is not counted."""
+    out = []
+    for m in re.finditer(r"(?<![\w.])locals\s*\{", body):
+        depth, i = 1, m.end()
+        while i < len(body) and depth:
+            if body[i:i + 2] == "<<":
+                skip = _heredoc_jump(body, i)
+                if skip is not None:
+                    i = _resume_at(skip, i, "locals reader")
+                    continue
+            if body[i] == '"':
+                i = _string_end(body, i)
+                continue
+            elif body[i] == "{":
+                depth += 1
+            elif body[i] == "}":
+                depth -= 1
+            i += 1
+        out.append(body[m.end():i - 1])
     return out
 
 
@@ -952,7 +1528,7 @@ def every_identity_permission_comes_from_the_policy_beside_it():
     """
     identities = _identity_roles()
     for rel in _terraform_tf():
-        body = _text(rel)
+        body = _tf(rel)
         for _label, block in _hcl_blocks(
                 body, "resource", "aws_iam_role_policy_attachment"):
             role = re.search(r"(?<!\w)role\s*=\s*(.+)", block)
@@ -1053,6 +1629,133 @@ def _auto_loaded_values():
             if r.startswith("terraform/")]
 
 
+# Every resource the stack declares, by file, type and label. A grant need
+# not be a policy: a KMS grant, a bucket ACL, an access point or a second
+# role with an inline policy each give access no policy predicate reads, so
+# the inventory is named, not screened, and a resource outside it is refused.
+STACK_RESOURCES = frozenset({
+    ("terraform/modules/cluster/main.tf", "aws_eks_addon", "vpc_cni"),
+    ("terraform/modules/cluster/main.tf", "aws_eks_cluster", "this"),
+    ("terraform/modules/cluster/main.tf", "aws_eks_node_group", "this"),
+    ("terraform/modules/cluster/main.tf", "aws_iam_openid_connect_provider", "this"),
+    ("terraform/modules/cluster/main.tf", "aws_iam_role", "cluster"),
+    ("terraform/modules/cluster/main.tf", "aws_iam_role", "node"),
+    ("terraform/modules/cluster/main.tf", "aws_iam_role_policy_attachment", "cluster"),
+    ("terraform/modules/cluster/main.tf", "aws_iam_role_policy_attachment", "node"),
+    ("terraform/modules/cluster/main.tf", "aws_launch_template", "node"),
+    ("terraform/modules/identity/main.tf", "aws_iam_role", "loose"),
+    ("terraform/modules/identity/main.tf", "aws_iam_role", "release"),
+    ("terraform/modules/identity/main.tf", "aws_iam_role", "robot"),
+    ("terraform/modules/identity/main.tf", "aws_iam_role", "trainer"),
+    ("terraform/modules/identity/main.tf", "aws_iam_role_policy", "loose"),
+    ("terraform/modules/identity/main.tf", "aws_iam_role_policy", "release"),
+    ("terraform/modules/identity/main.tf", "aws_iam_role_policy", "robot"),
+    ("terraform/modules/identity/main.tf", "aws_iam_role_policy", "trainer"),
+    ("terraform/modules/network/main.tf", "aws_cloudwatch_log_group", "flow"),
+    ("terraform/modules/network/main.tf", "aws_eip", "nat"),
+    ("terraform/modules/network/main.tf", "aws_flow_log", "this"),
+    ("terraform/modules/network/main.tf", "aws_iam_role", "flow"),
+    ("terraform/modules/network/main.tf", "aws_iam_role_policy", "flow"),
+    ("terraform/modules/network/main.tf", "aws_internet_gateway", "this"),
+    ("terraform/modules/network/main.tf", "aws_nat_gateway", "this"),
+    ("terraform/modules/network/main.tf", "aws_route_table", "private"),
+    ("terraform/modules/network/main.tf", "aws_route_table", "public"),
+    ("terraform/modules/network/main.tf", "aws_route_table_association", "private"),
+    ("terraform/modules/network/main.tf", "aws_route_table_association", "public"),
+    ("terraform/modules/network/main.tf", "aws_subnet", "private"),
+    ("terraform/modules/network/main.tf", "aws_subnet", "public"),
+    ("terraform/modules/network/main.tf", "aws_vpc", "this"),
+    ("terraform/modules/storage/main.tf", "aws_dynamodb_table", "audit"),
+    ("terraform/modules/storage/main.tf", "aws_dynamodb_table", "registry"),
+    ("terraform/modules/storage/main.tf", "aws_ecr_repository", "images"),
+    ("terraform/modules/storage/main.tf", "aws_kms_alias", "this"),
+    ("terraform/modules/storage/main.tf", "aws_kms_key", "this"),
+    ("terraform/modules/storage/main.tf", "aws_s3_bucket", "artifacts"),
+    ("terraform/modules/storage/main.tf", "aws_s3_bucket_lifecycle_configuration", "artifacts"),
+    ("terraform/modules/storage/main.tf", "aws_s3_bucket_policy", "artifacts"),
+    ("terraform/modules/storage/main.tf", "aws_s3_bucket_public_access_block", "artifacts"),
+    ("terraform/modules/storage/main.tf", "aws_s3_bucket_server_side_encryption_configuration", "artifacts"),
+    ("terraform/modules/storage/main.tf", "aws_s3_bucket_versioning", "artifacts"),
+})
+
+# A block header whose labels are not all quoted.
+_UNQUOTED_LABEL = re.compile(
+    r'(?m)^[ \t]*(?:(?:resource|data)[ \t]+(?!"[^"\n]*"[ \t]+"[^"\n]*"[ \t]*\{)'
+    r'[^\s=]\S*[ \t]+[^\s=]\S*|(?:module|output|variable|provider)[ \t]+'
+    r'(?!"[^"\n]*"[ \t]*\{)[^\s=]\S*)[ \t]*\{')
+
+# A provisioner or connection block header, whatever its label is written
+# as: the keyword opens its line and at most one label, quoted (with or
+# without a space before it) or bare, stands before the brace, which may
+# follow on a later line once comments are blanked. An argument of that name
+# is not a block, and a string holding the word mid-line is not a header.
+_PROVISIONER = re.compile(
+    r'(?m)^[ \t]*(?:provisioner|connection)'
+    r'(?:[ \t]*"[^"\n]*"|[ \t]+[^\s"={]+)?\s*\{')
+
+# Each policy attachment's body, whitespace collapsed: the cluster role's one
+# EKS policy, and the node role's three named in its for_each.
+_POLICY_ARN = "arn:${data.aws_partition.current.partition}:iam::aws:policy/"
+ATTACHMENTS = {
+    "cluster": 'role = aws_iam_role.cluster.name policy_arn = "%s'
+               'AmazonEKSClusterPolicy"' % _POLICY_ARN,
+    "node": 'for_each = toset([ "AmazonEKSWorkerNodePolicy", '
+            '"AmazonEKS_CNI_Policy", "AmazonEC2ContainerRegistryReadOnly", ]) '
+            'role = aws_iam_role.node.name policy_arn = "%s${each.value}"'
+            % _POLICY_ARN,
+}
+
+# The flow-log role's one inline policy, whitespace collapsed: the three log
+# actions on its own log group.
+FLOW_POLICY = (
+    'role = aws_iam_role.flow.id policy = jsonencode({ Version = "2012-10-17" '
+    'Statement = [{ Effect = "Allow" Action = ["logs:CreateLogStream", '
+    '"logs:PutLogEvents", "logs:DescribeLogStreams"] Resource = '
+    '"${aws_cloudwatch_log_group.flow.arn}:*" }] })')
+
+
+def the_stack_declares_only_the_resources_named():
+    """Who can use the key, the bucket and the tables is decided by the
+    identity policies alone, so nothing else in the stack grants.
+
+    The resources declared are exactly STACK_RESOURCES, no role carries an
+    `inline_policy` or `managed_policy_arns` block, the one inline policy
+    outside modules/identity is FLOW_POLICY, each policy attachment names
+    exactly the policy in ATTACHMENTS, the key carries no `policy` of its own
+    (so its default key policy stands), and no block runs a provisioner.
+    Every block label is quoted, the form every block reader in this file
+    matches; the inventory alone also reads labels unquoted.
+    """
+    found = []
+    for rel in _terraform_tf():
+        body = _tf(rel)
+        code = _without_hcl_comments(body)
+        if _UNQUOTED_LABEL.search(code):
+            return False
+        if _PROVISIONER.search(code):
+            return False
+        for name, block in _hcl_blocks(body, "resource",
+                                       "aws_iam_role_policy_attachment"):
+            if " ".join(block.split()) != ATTACHMENTS.get(name):
+                return False
+        for _, block in _hcl_blocks(body, "resource", "aws_kms_key"):
+            if re.search(r"(?<!\w)policy\s*=", _without_hcl_comments(block)):
+                return False
+        found += [(rel, t, n) for t, n in re.findall(
+            r'(?<![\w.])resource\s+"?([A-Za-z0-9_]+)"?\s+"?([A-Za-z0-9_-]+)"?\s*\{',
+            body)]
+        for _, block in _hcl_blocks(body, "resource", "aws_iam_role"):
+            if re.search(r"(?<!\w)(?:inline_policy|managed_policy_arns)\b",
+                         block):
+                return False
+    if set(found) != STACK_RESOURCES:
+        return False
+    flow = [" ".join(b.split()) for rel in _terraform_tf()
+            for n, b in _hcl_blocks(_tf(rel), "resource", "aws_iam_role_policy")
+            if n == "flow"]
+    return flow == [FLOW_POLICY]
+
+
 def no_resource_policy_grants_an_aws_principal():
     """Permission can be granted from the RESOURCE END, which no identity-side
     predicate reads.
@@ -1104,7 +1807,8 @@ def no_resource_policy_grants_an_aws_principal():
         for m in re.finditer(r"(?m)^\s*(?:assume_role_)?policy\s*=\s*(\S.*)", body):
             v = m.group(1).strip()
             if not (v.startswith("jsonencode(")
-                    or v.startswith("data.aws_iam_policy_document.")):
+                    or re.fullmatch(r'data\.aws_iam_policy_document\.[a-z_]+'
+                                    r'(?:\["[a-z_]+"\])?\.json', v)):
                 return False
         # 3. NO `NotPrincipal` ANYWHERE. It grants to everyone EXCEPT a list,
         # which is an AWS principal written inside out.
@@ -1170,9 +1874,7 @@ def _deny_only_bucket_policy_stars(body, at):
         return None
     stars = 0
     for statement in _policy_statements(body, opener):
-        if not re.search(r'(?<!\w)effect\s*=\s*"Deny"', statement):
-            return None
-        if re.search(r'(?<!\w)effect\s*=\s*"Allow"', statement):
+        if _effect(statement) != "Deny":
             return None
         stars += sum(bool(re.search(r'(?<!\w)type\s*=\s*"\*"', b))
                      for b in _inner_blocks(statement, "principals"))
@@ -1214,10 +1916,24 @@ def every_module_source_is_local_and_called_once():
             # path at all, and `../` leaves the directory this file reads.
             if not path.startswith("./") or ".." in path:
                 return False
-            here = (ROOT / "terraform" / path).resolve()
-            if not here.is_dir() or (ROOT / "terraform" / path).is_symlink():
+            # Resolved from the CALLING file's directory, as terraform does.
+            # No link at ANY component of the path: rglob follows none of
+            # them, so code behind a linked parent is read by nothing here.
+            base = (ROOT / rel).parent
+            step = base
+            for part in pathlib.PurePosixPath(path).parts:
+                step = step / part
+                if step.is_symlink():
+                    return False
+            here = (base / path).resolve()
+            if not here.is_relative_to((ROOT / "terraform").resolve()):
                 return False
-            if not str(here).startswith(str((ROOT / "terraform").resolve())):
+            # The module's code is the .tf files directly in its directory,
+            # and at least one of them must be among the files every other
+            # predicate reads; a directory that contributes none is code
+            # nothing here has read.
+            where = here.relative_to(ROOT.resolve()).as_posix()
+            if not any(posixpath.dirname(t) == where for t in _terraform_tf()):
                 return False
             # Keyed on the resolved path, not the source string. `./modules/
             # network`, `./modules/network/` and `./modules//network` are the
@@ -1334,8 +2050,8 @@ def only_the_listed_blocks_are_multiplied():
 
 
 EXPECTED_SCRIPT_SHA256 = {
-    "scripts/tf_check.sh": "d17f0a6c25e844384a0c1c27d1f44939327bfb2f9d763ee534422592353de9e6",
-    "scripts/security_scan.sh": "042602a5333813e88c7b3c012bdc9662ae5cb5ab99e703dfde29b932e09809ca",
+    "scripts/tf_check.sh": "371905103aa1bd97be0280105111e91bffcf4b4297cb0121e90206f911228e86",
+    "scripts/security_scan.sh": "5b6505c8711d5f28ad250abb4e55e7ca6ae5abd6bf8712f2cc6dc0d0e8265b8c",
 }
 
 
@@ -1390,8 +2106,7 @@ def the_pinned_scripts_run_only_the_code_they_show():
     refusal the right shape rather than a whitelist of safe includes.
     """
     for rel in ("scripts/tf_check.sh", "scripts/security_scan.sh"):
-        body = "\n".join(l for l in _text(rel).splitlines()
-                          if not l.lstrip().startswith("#"))
+        body = "\n".join(_shell_code_lines(_text(rel)))
         if _SHELL_INDIRECTION.search(body):
             return False
     return True
@@ -1427,16 +2142,16 @@ def each_workload_trust_document_belongs_to_its_own_role():
             ref = re.search(r"(?<!\w)assume_role_policy\s*=\s*(.+)", block)
             if ref is None:
                 continue
-            key = re.search(r'assume\[\s*"([^"]+)"\s*\]', ref.group(1))
+            key = re.fullmatch(r'data\.aws_iam_policy_document\.assume\["([^"]+)"\]\.json',
+                               ref.group(1).strip())
             if key is None:
                 # A key this cannot read is refused and never skipped. Skipping
                 # would pass over `assume[local.robot_key]`, `assume[var.k]` or
                 # `assume[each.key]`, all valid HCL naming the SAME document,
                 # so a second role reaching the robot's OIDC subject could slip
                 # in through an indirection while the literal spelling is
-                # caught. The neighboring predicate only tests that the
-                # reference STARTS WITH `data.aws_iam_policy_document.assume[`,
-                # which an indirect key satisfies, so nothing else covers it.
+                # caught. The whole reference is read: a literal key followed
+                # by an operator is another expression and is refused too.
                 if "aws_iam_policy_document.assume[" in ref.group(1):
                     return False
                 continue
@@ -1483,19 +2198,21 @@ def every_inline_policy_is_the_one_beside_its_identity():
     if not identities:
         return False
     for rel in _terraform_tf():
-        body = _text(rel)
+        body = _tf(rel)
         for label, block in _hcl_blocks(
                 body, "resource", "aws_iam_role_policy"):
-            role = re.search(r"(?<!\w)role\s*=.*?aws_iam_role\.([a-z_]+)", block)
+            roles = re.findall(r"(?m)^[ \t]*role[ \t]*=[ \t]*(.*?)[ \t]*$", block)
+            role = (re.fullmatch(r"aws_iam_role\.([a-z_]+)(?:\[0\])?\.(?:id|name)",
+                                 roles[0]) if len(roles) == 1 else None)
             if role is None:
                 return False
             name = role.group(1)
             if name not in identities:
                 continue
-            doc = re.search(
-                r"(?<!\w)policy\s*=\s*data\.aws_iam_policy_document\.([a-z_]+)",
-                block)
-            if doc is None or doc.group(1) != name or label != name:
+            # The whole line, not a prefix: `<document>.json == "" ? "" :
+            # <another>.json` hands the role the other document.
+            if label != name or not _whole(
+                    block, "policy", "data.aws_iam_policy_document.%s.json" % name):
                 return False
     return True
 
@@ -1561,6 +2278,74 @@ def exactly_one_nat_gateway_is_declared():
     return True
 
 
+#: Inline suppressions trivy honors in a file it scans, in either spelling.
+_TRIVY_SKIP = re.compile(r"(?i)(?:trivy|tfsec)\s*:\s*ignore")
+#: The kinds of file `trivy config` reads here.
+_TRIVY_READS = ("*.tf", "*.tfvars", "*.yaml", "*.yml", "*.json", "*.hcl",
+                "Dockerfile*", "*.Dockerfile", "Containerfile*")
+#: Ignore lists and configs trivy (or tfsec before it) loads beside a scan.
+_TRIVY_SETTINGS = (".trivyignore*", "trivy.yaml", "trivy.yml", "trivy.json",
+                   "tfsec.yml", "tfsec.yaml", "tfsec.json", ".tfsec")
+
+
+def _ours(rel):
+    """Whether a path is this repository's text, not a cache or a copy: a
+    file in a .venv, .git, .terraform or .results_rebuild* folder is not."""
+    parts = rel.split("/")[:-1]
+    return not ({".venv", ".git", ".terraform"} & set(parts)) \
+        and not any(p.startswith(".results_rebuild") for p in parts)
+
+
+def no_scanned_file_tells_trivy_to_skip_a_check():
+    """No file trivy scans carries a `trivy:ignore` or `tfsec:ignore` comment,
+    and no ignore list or trivy config sits anywhere in the tree.
+
+    Either one silences a finding while the scan still reports no
+    misconfiguration, which is the exemption security_scan.sh refuses for
+    gitleaks.
+    """
+    for pattern in _TRIVY_READS:
+        for rel in _paths(pattern):
+            if _ours(rel) and ((ROOT / rel).is_file() or rel in _CREATED):
+                if _TRIVY_SKIP.search(_text(rel)):
+                    return False
+    for pattern in _TRIVY_SETTINGS:
+        if any(_ours(rel) for rel in _paths(pattern)):
+            return False
+    return True
+
+
+def the_storage_controls_trivy_rates_above_low_are_set():
+    """The artifacts bucket blocks public access all four ways, in one block
+    whose `bucket` is the artifacts bucket, both tables keep point-in-time
+    recovery, and the image repository's tags are immutable: each one literal
+    and assigned once. Trivy rates the absence of each above LOW, and the
+    defaults are the absence."""
+    body = _without_hcl_comments(_tf("terraform/modules/storage/main.tf"))
+    blocks = _hcl_blocks(body, "resource", "aws_s3_bucket_public_access_block")
+    if len(blocks) != 1:
+        return False
+    if len(re.findall(r"(?<!\w)bucket\s*=", blocks[0][1])) != 1 or not re.search(
+            r"(?m)^\s*bucket\s*=\s*aws_s3_bucket\.artifacts\.id\s*$", blocks[0][1]):
+        return False
+    for flag in ("block_public_acls", "block_public_policy", "ignore_public_acls",
+                 "restrict_public_buckets"):
+        if len(re.findall(r"(?<!\w)%s\s*=" % flag, blocks[0][1])) != 1 \
+                or not re.search(r"(?m)^\s*%s\s*=\s*true\s*$" % flag, blocks[0][1]):
+            return False
+    tables = _hcl_blocks(body, "resource", "aws_dynamodb_table")
+    if len(tables) != 2:
+        return False
+    for _name, table in tables:
+        if table.count("point_in_time_recovery") != 1 or not re.search(
+                r"point_in_time_recovery\s*\{\s*enabled\s*=\s*true\s*\}", table):
+            return False
+    repos = _hcl_blocks(body, "resource", "aws_ecr_repository")
+    return (len(repos) == 1 and repos[0][1].count("image_tag_mutability") == 1
+            and re.search(r'(?m)^\s*image_tag_mutability\s*=\s*"IMMUTABLE"\s*$', repos[0][1])
+            is not None)
+
+
 def images_are_scanned_on_push():
     """The ECR repository scans on push.
 
@@ -1570,7 +2355,31 @@ def images_are_scanned_on_push():
     """
     chunk = _block(_tf("terraform/modules/storage/main.tf"),
                    'resource "aws_ecr_repository"')
-    return re.search(r"(?<!\w)scan_on_push\s*=\s*true", chunk) is not None
+    return _whole(chunk, "scan_on_push", "true")
+
+
+def the_vpc_flow_log_records_all_of_its_traffic():
+    """One flow log, on the VPC, of accepted and rejected traffic alike:
+    an egress that was allowed is the one a reviewer needs to see."""
+    logs = _hcl_blocks(_tf("terraform/modules/network/main.tf"), "resource", "aws_flow_log")
+    return (len(logs) == 1
+            and _whole(logs[0][1], "traffic_type", '"ALL"')
+            and _whole(logs[0][1], "vpc_id", "aws_vpc.this.id")
+            and not re.search(r"(?<!\w)(subnet_id|eni_id|transit_gateway_id)\s*=", logs[0][1]))
+
+
+def _manifests_sit_where_the_checks_read():
+    """Every YAML file is a manifest directly in k8s/ or the CI workflow, and
+    every JSON file is a reading in results/ or security/: a manifest one
+    directory down is applied by `kubectl apply -R` and read by no check."""
+    for pattern, places in (("*.yaml", ("k8s/*.yaml",)),
+                            ("*.yml", ("k8s/*.yml", ".github/workflows/*.yml")),
+                            ("*.json", ("results/*.json", "security/*.json"))):
+        for rel in _paths(pattern):
+            if _ours(rel) and not any(pathlib.PurePosixPath(rel).match(w)
+                                      and rel.count("/") == w.count("/") for w in places):
+                return False
+    return True
 
 
 def the_only_log_group_declared_is_vpc_flow_logs():
@@ -1589,6 +2398,26 @@ def the_only_log_group_declared_is_vpc_flow_logs():
     return declared == ["flow"]
 
 
+# The trust document, whitespace collapsed and comments blanked: one
+# statement, the web-identity action from the cluster's OIDC provider, the
+# subject equal to the one account, and the audience equal to STS.
+ASSUME_DOCUMENT = (
+    'data "aws_iam_policy_document" "assume" { for_each = toset(["trainer", '
+    '"robot", "release", "loose"]) statement { effect = "Allow" actions = '
+    '["sts:AssumeRoleWithWebIdentity"] principals { type = "Federated" '
+    'identifiers = [var.oidc_provider_arn] } condition { test = '
+    '"StringEquals" variable = "${var.oidc_provider_url}:sub" values = '
+    '["system:serviceaccount:${local.namespace}:${each.value}"] } condition '
+    '{ test = "StringEquals" variable = "${var.oidc_provider_url}:aud" values '
+    '= ["sts.amazonaws.com"] } }')
+
+
+OIDC_PROVIDER = (
+    'url = aws_eks_cluster.this.identity[0].oidc[0].issuer client_id_list = '
+    '["sts.amazonaws.com"] thumbprint_list = '
+    '[data.tls_certificate.oidc.certificates[0].sha1_fingerprint]')
+
+
 def each_identity_is_assumable_only_by_its_own_service_account():
     """The trust policy names one service account exactly, per role.
 
@@ -1601,21 +2430,24 @@ def each_identity_is_assumable_only_by_its_own_service_account():
     """
     block = _block(_tf("terraform/modules/identity/main.tf"),
                    '%s "assume"' % DOC)
-    condition = re.search(r'(?<!\w)test\s*=\s*"([^"]+)"\s*\n\s*variable\s*=\s*'
-                          r'"\$\{var\.oidc_provider_url\}:sub"\s*\n\s*'
-                          r'values\s*=\s*\[([^\]]*)\]', block)
-    if condition is None:
+    # The document is read whole, as ASSUME_DOCUMENT, because IAM unions its
+    # statements and ORs a condition's values: a second statement, or a
+    # second value beside the account's own, widens the trust while the
+    # first condition still reads correctly.
+    if " ".join(block.split()) != ASSUME_DOCUMENT:
         return False
-    values = condition.group(2)
-    if (condition.group(1) != "StringEquals"
-            or "each.value" not in values
-            or "*" in values):
+    # The document names its namespace and its issuer by reference, so both
+    # are read where they are defined: the one `namespace` local, and the one
+    # OIDC provider, whose issuer is the cluster's own.
+    bodies = [" ".join(b.split()) for rel in _terraform_tf()
+              if rel.startswith("terraform/modules/identity/")
+              for b in _locals_bodies(_without_hcl_comments(_tf(rel)))]
+    if bodies != ['namespace = "%s"' % NAMESPACE]:
         return False
-    # The audience: a token minted for some other client of the same
-    # provider is not a token for STS.
-    if not re.search(r'(?<!\w)test\s*=\s*"StringEquals"\s*\n\s*variable\s*=\s*'
-                     r'"\$\{var\.oidc_provider_url\}:aud"\s*\n\s*'
-                     r'values\s*=\s*\["sts\.amazonaws\.com"\]', block):
+    providers = [" ".join(b.split()) for rel in _terraform_tf()
+                 for n, b in _hcl_blocks(_tf(rel), "resource",
+                                         "aws_iam_openid_connect_provider")]
+    if providers != [OIDC_PROVIDER]:
         return False
     # Every Role must actually use that document. Checking the condition
     # proves the conditioned document is correct; it says nothing about which
@@ -1638,7 +2470,7 @@ def each_identity_is_assumable_only_by_its_own_service_account():
     seen = 0
     for rel in _terraform_tf():
         for name, block in _hcl_blocks(
-                _text(rel), "resource", "aws_iam_role"):
+                _tf(rel), "resource", "aws_iam_role"):
             in_identity_module = "modules/identity/" in rel
             # NOT `"assume" in block`: every role's attribute is called
             # assume_role_policy, so that would match the service roles too.
@@ -1648,8 +2480,9 @@ def each_identity_is_assumable_only_by_its_own_service_account():
                 continue
             seen += 1
             ref = re.search(r"(?<!\w)assume_role_policy\s*=\s*(.+)", block)
-            if ref is None or not ref.group(1).strip().startswith(
-                    "data.aws_iam_policy_document.assume["):
+            if ref is None or not re.fullmatch(
+                    r'data\.aws_iam_policy_document\.assume\["[a-z_]+"\]\.json',
+                    ref.group(1).strip()):
                 return False
     return seen > 0
 
@@ -1660,14 +2493,21 @@ def the_root_module_passes_the_toggles_it_does_not_decide():
     Every predicate in this file that reads a toggle reads its DEFAULT. A
     literal in the root module call leaves that default untouched and every
     claim about it true, while the stack that gets built has the toggle on.
+    Each is read whole, in its own module call: `var.x || true` begins with
+    the variable and is not it.
     """
     body = _tf("terraform/main.tf")
+    calls = dict(_hcl_blocks(body, "module"))
+    if not (_whole(calls.get("identity", ""), "create_overpermissive_role",
+                   "var.create_overpermissive_role")
+            and _whole(calls.get("cluster", ""), "public_access_cidrs",
+                       "var.public_access_cidrs")):
+        return False
     for name in ("create_overpermissive_role", "public_access_cidrs"):
         # `(?<!\w)` for the same reason as every other attribute pattern here:
         # without it `bucket\s*=` matches inside `log_bucket =`. This one is
-        # built by `%` formatting, so the selfcheck stage that finds unanchored
-        # attribute patterns CANNOT SEE IT, which is exactly why it is written
-        # out here rather than left to the stage.
+        # built by `%` formatting, so a scan of literal patterns does not see
+        # it; the anchor is written out here.
         if not re.search(r"(?<!\w)%s\s*=\s*var\.%s\b" % (name, name), body):
             return False
     return True
@@ -1686,7 +2526,7 @@ STEP_FIELDS = {"name", "template"}
 # volumes, a pod rewrite) adds a step, a source of code or a pod nobody
 # judged.
 WORKFLOW_SPEC_FIELDS = {"serviceAccountName", "automountServiceAccountToken",
-                        "executor", "podMetadata", "entrypoint",
+                        "executor", "entrypoint",
                         "securityContext", "templates", "activeDeadlineSeconds"}
 
 # Every template the Workflow holds, and exactly the fields each carries. Any
@@ -1695,9 +2535,9 @@ WORKFLOW_SPEC_FIELDS = {"serviceAccountName", "automountServiceAccountToken",
 # whether a template runs, what it runs or what runs beside it.
 TEMPLATE_FIELDS = {
     "pipeline": {"name", "steps"},
-    "train": {"name", "container"},
-    "evaluate": {"name", "container"},
-    "register": {"name", "container"},
+    "train": {"name", "metadata", "container"},
+    "evaluate": {"name", "metadata", "container"},
+    "register": {"name", "metadata", "container"},
     "approve": {"name", "suspend"},
     "promote": {"name", "serviceAccountName", "container"},
 }
@@ -1802,16 +2642,31 @@ def only_the_promote_step_runs_as_release():
 
 
 def every_service_account_carries_its_role_binding():
-    """One role-arn annotation on every ServiceAccount, or the node role
-    applies.
+    """One role-arn annotation on every ServiceAccount, or the account has
+    no AWS identity.
 
     Every manifest, not the one named for them: a ServiceAccount declared in
     another file would carry no binding. Per document, because a count is not
     a binding: the annotation has to be on the ServiceAccount itself, which
     is the only place Kubernetes reads it from, and its value has to be a
     non-empty string. A key with no value is a null to YAML, and the account
-    then falls back to the node role.
+    then has no role at all.
+
+    The annotation is the only binding because the stack declares no other:
+    an EKS Pod Identity association, served by the pod-identity agent addon,
+    hands a role to a service account with no annotation at all. So no
+    `pod_identity_association` appears anywhere, as a resource or as an
+    add-on's block, and every add-on is named by the literal "vpc-cni": a
+    name read from a variable, a local or an interpolation could be the
+    agent's.
     """
+    for rel in _terraform_tf():
+        tf = _tf(rel)
+        if re.search(r'pod_identity_association(?![A-Za-z0-9_])', tf):
+            return False
+        for name in re.findall(r'(?<![A-Za-z0-9_])addon_name\s*=\s*(.*)', tf):
+            if name.strip() != '"vpc-cni"':
+                return False
     seen = 0
     for _rel, doc in _k8s_documents():
         if doc.get("kind") != "ServiceAccount":
@@ -1840,19 +2695,21 @@ def every_pin_carries_its_version_in_a_comment():
     # to know about": a second workflow pinned to a SHA with no version
     # comment, or a new `scripts/extra_scan.sh` running an unpinned image,
     # would pass every claim.
+    # Each `uses` value is read as YAML, and every line carrying it must have
+    # a comment naming a version after it, not just any text.
     ok = False
     for rel in _workflow_files():
-        for line in _text(rel).splitlines():
-            m = re.match(r"\s*-?\s*uses:\s*\S+@[0-9a-f]{40}\b(.*)$", line)
-            if not m:
+        lines = _text(rel).split("\n")
+        for ref in _workflow_uses(rel):
+            if not re.search(r"@[0-9a-f]{40}$", ref):
                 continue
             ok = True
-            if not re.search(r"#\s*\S", m.group(1)):
+            beside = [line.split(ref, 1)[1] for line in lines if ref in line]
+            if not beside or not all(_VERSION_COMMENT.search(rest)
+                                     for rest in beside):
                 return False
     for rel in _paths("scripts/*.sh"):
-        for line in _text(rel).splitlines():
-            if line.lstrip().startswith("#"):
-                continue
+        for line in _shell_code_lines(_text(rel), keep_trailing_comments=True):
             # An image reference that is not pinned at all. The comment check
             # below only sees lines that already carry a digest, so a script
             # naming `aquasec/trivy:latest` is not a pin missing a comment. It
@@ -1866,7 +2723,7 @@ def every_pin_carries_its_version_in_a_comment():
             if not m:
                 continue
             ok = True
-            if not re.search(r"#\s*\S", m.group(1)):
+            if not _VERSION_COMMENT.search(m.group(1)):
                 return False
     return ok
 
@@ -1888,7 +2745,9 @@ def the_cluster_still_declares_the_log_types_aws_0017_accepts():
     m = re.search(r"(?<!\w)enabled_cluster_log_types\s*=\s*\[([^\]]*)\]", block)
     if not m:
         return False
-    return len([t for t in m.group(1).split(",") if t.strip()]) > 0
+    # The audit and API logs are the ones a bypassed promotion is
+    # reconstructed from.
+    return {'"api"', '"audit"'} <= {t.strip() for t in m.group(1).split(",")}
 
 
 def every_provider_used_is_declared_and_pinned():
@@ -1968,6 +2827,12 @@ def every_provider_used_is_declared_and_pinned():
         want = re.search(r'(?<!\w)version\s*=\s*"([^"]+)"',
                          _block(block, "%s = {" % name))
         if want is None or not _version_satisfies(got.group(1), want.group(1)):
+            return False
+        # The constraint the lock records beside the version is the declared
+        # one: an entry with none, or with another, was resolved for a
+        # configuration other than this one.
+        recorded = re.findall(r'(?<!\w)constraints\s*=\s*"([^"]+)"', entry)
+        if recorded != [want.group(1)]:
             return False
     return True
 
@@ -2058,20 +2923,18 @@ def the_overpermissive_role_is_scoped_to_the_two_tables():
     anything.
     """
     body = _tf("terraform/modules/identity/main.tf")
-    allowed = _policy_actions(body, 'data "aws_iam_policy_document" "loose"')
+    statements = _policy_statements(body, '%s "loose"' % DOC)
+    tables = [s for s in statements if not _is_table_key_decrypt(s)]
+    if len(tables) != 1:
+        return False
+    block = tables[0]
+    allowed = _actions_in(block)
     if not allowed or any(not a.startswith("dynamodb:") for a in allowed):
         return False
-    block = _block(_without_hcl_comments(body),
-                   'data "aws_iam_policy_document" "loose"')
     # `(?<!\w)` for the same reason as in _policy_actions: `not_resources =
     # [the two tables]` is dynamodb:* on every table EXCEPT them, and would
     # match here as the scope.
-    if re.search(r"\bnot_resources\b", block):
-        return False
-    res = re.search(r"(?<!\w)resources\s*=\s*\[([^\]]*)\]", block)
-    if not res:
-        return False
-    names = [t.strip() for t in res.group(1).split(",") if t.strip()]
+    names = _resources_in(block)
     # A wildcard is not a table. `"*"` and `"arn:aws:dynamodb:*:*:table/*"`
     # both read as "the tables" to a careless eye and neither is the two this
     # module was handed.
@@ -2086,8 +2949,7 @@ def the_security_scan_tolerates_only_a_findings_exit():
     # Comments are stripped first. The script explains in prose why a blanket
     # `|| true` would be wrong, so a check reading the whole file finds the
     # string it is looking for inside the sentence warning against it.
-    body = "\n".join(l for l in raw.splitlines()
-                     if not l.lstrip().startswith("#"))
+    body = "\n".join(_shell_code_lines(raw))
     # Without this a failing scanner does not stop the run at all, and every
     # question below about which failures are tolerated becomes moot.
     if not re.search(r"^set -euo pipefail$", body, re.M):
@@ -2095,7 +2957,7 @@ def the_security_scan_tolerates_only_a_findings_exit():
     # Nothing turns it back off. `set +e` six lines later swallows a
     # scanner that never started without ever writing `|| true`, which is the
     # outcome the paragraph argues against reached by another spelling.
-    if re.search(r"^\s*set\s+\+[a-z]", body, re.M):
+    if _ERREXIT_OFF.search(body):
         return False
     # A whitelist. The claim is that ONE failure is tolerated, so one
     # suppression is what the script may contain; naming the forbidden
@@ -2122,17 +2984,20 @@ def the_security_scan_tolerates_only_a_findings_exit():
 # spaced colon, a new job, a reordered step, one changed flag, moves the
 # digest. A deliberate change to CI is a change of intent: re-take the digest
 # in the same commit that rewrites the sentence it defends.
-EXPECTED_CI_SHA256 = "3efcf2b590afdf224dcfb9bb8e2ec4e58480a5c831b4219501ed17bb0018fafe"
+EXPECTED_CI_SHA256 = "eeb130529236daffedf57f72f426a6a5eae229e260aa3899067fda4ad959e629"
 
 
 def the_ci_workflow_is_the_file_this_claim_was_written_against():
-    """The workflow that runs the gates, pinned whole.
+    """The workflow that runs the gates, pinned whole, and the only file in
+    .github/workflows/, since GitHub runs every file there.
 
     Anything that makes a step not run, run something else, or run something
     extra changes these bytes. That is the only property a check without a
     YAML parser can honestly enforce, and it is stronger than a parse would
     be.
     """
+    if _workflow_files() != [".github/workflows/ci.yml"]:
+        return False
     body = _text(".github/workflows/ci.yml").encode()
     return hashlib.sha256(body).hexdigest() == EXPECTED_CI_SHA256
 
@@ -2194,11 +3059,10 @@ def the_terraform_check_runs_only_fmt_init_and_validate():
     rewrites this constant and the sentence it defends together.
     """
     raw = _text("scripts/tf_check.sh")
-    body = "\n".join(l for l in raw.splitlines()
-                      if not l.lstrip().startswith("#"))
+    body = "\n".join(_shell_code_lines(raw))
     if not re.search(r"^set -euo pipefail$", body, re.M):
         return False
-    if re.search(r"^\s*set\s+\+[a-z]", body, re.M):
+    if _ERREXIT_OFF.search(body):
         return False
     # Nothing is tolerated here at all: unlike the scanner, none of these
     # three commands has a meaningful non-zero exit to swallow.
@@ -2206,7 +3070,7 @@ def the_terraform_check_runs_only_fmt_init_and_validate():
         return False
     if len(re.findall(r"docker\s+run", body)) != 1:
         return False
-    if EXPECTED_TF_DOCKER_LINE not in body:
+    if "\n".join(_shell_code_lines(EXPECTED_TF_DOCKER_LINE)) not in body:
         return False
     return sorted(set(re.findall(r"^\s*run\s+(\S+)", body, re.M))) == [
         "fmt", "init", "validate"]
@@ -2243,8 +3107,8 @@ def only_what_a_clone_can_rebuild_is_ignored():
     so a checker reading the filesystem and a reader of the pushed tree
     disagree about what the stack contains.
     """
-    lines = [l.strip() for l in _text(".gitignore").splitlines()
-             if l.strip() and not l.lstrip().startswith("#")]
+    lines = [l.strip() for l in _text(".gitignore").split("\n")
+             if l.strip() and not l.startswith("#")]
     if tuple(lines) != EXPECTED_GITIGNORE_PATTERNS:
         return False
     # No other .gitignore may decide what ships. Git honors a nested one
@@ -2301,7 +3165,7 @@ def every_github_action_is_pinned_to_a_commit_sha():
     """
     uses = []
     for rel in _workflow_files():
-        uses += re.findall(r"(?<!\w)uses:\s*(\S+)", _text(rel))
+        uses += _workflow_uses(rel)
     return bool(uses) and all(
         re.search(r"@[0-9a-f]{40}$", u) is not None for u in uses)
 
@@ -2330,6 +3194,21 @@ def _configures_bucket(chunk, name):
     return m is not None and m.group(1) == name
 
 
+def _the_bucket_sets_only_its_name():
+    """The one artifacts aws_s3_bucket holds `bucket` and `force_destroy`
+    and nothing else, so no inline versioning, encryption, policy, ACL,
+    lifecycle or logging block competes with the separate resources the
+    predicates below read."""
+    chunks = [c for n, c in _hcl_blocks(_tf("terraform/modules/storage/main.tf"),
+                                        "resource", "aws_s3_bucket")
+              if n == "artifacts"]
+    if len(chunks) != 1:
+        return False
+    names = [line.split("=")[0].strip() for line in chunks[0].split("\n")
+             if line.strip()]
+    return sorted(names) == ["bucket", "force_destroy"]
+
+
 def the_artifacts_bucket_is_versioned():
     """Versioning is what makes a rollback possible at all.
 
@@ -2341,8 +3220,9 @@ def the_artifacts_bucket_is_versioned():
     chunk = _block(_without_hcl_comments(
                        _tf("terraform/modules/storage/main.tf")),
                    'resource "aws_s3_bucket_versioning" "artifacts"')
-    return (_configures_bucket(chunk, "artifacts")
-            and re.search(r'(?<!\w)status\s*=\s*"Enabled"', chunk) is not None)
+    return (_the_bucket_sets_only_its_name()
+            and _configures_bucket(chunk, "artifacts")
+            and _whole(chunk, "status", '"Enabled"'))
 
 
 def the_bucket_uses_a_customer_managed_key():
@@ -2350,9 +3230,10 @@ def the_bucket_uses_a_customer_managed_key():
     chunk = _block(
         _without_hcl_comments(_text("terraform/modules/storage/main.tf")),
         'resource "aws_s3_bucket_server_side_encryption_configuration"')
-    return (_configures_bucket(chunk, "artifacts")
-            and "aws_kms_key.this.arn" in chunk
-            and re.search(r'(?<!\w)sse_algorithm\s*=\s*"aws:kms"', chunk) is not None)
+    return (_the_bucket_sets_only_its_name()
+            and _configures_bucket(chunk, "artifacts")
+            and _whole(chunk, "kms_master_key_id", "aws_kms_key.this.arn")
+            and _whole(chunk, "sse_algorithm", '"aws:kms"'))
 
 
 def _inner_blocks(body, keyword):
@@ -2364,6 +3245,7 @@ def _inner_blocks(body, keyword):
     is not.
     """
     out = []
+    masked = _string_braces_masked(body)
     # The forms `NAME {` and `NAME = {` are the same block. HCL writes a
     # nested block without the equals and a map-valued attribute with it, and
     # a policy's `Principal = { AWS = ... }` is the second, so a matcher that
@@ -2371,12 +3253,12 @@ def _inner_blocks(body, keyword):
     # clean. `(?<!\w)` AND NOT `\b`: a word boundary does not fall between
     # `_` and a letter, so `\bprincipals` would match inside
     # `not_principals`.
-    for m in re.finditer(r"(?<!\w)%s\s*=?\s*\{" % re.escape(keyword), body):
+    for m in re.finditer(r"(?<!\w)%s\s*=?\s*\{" % re.escape(keyword), masked):
         i, depth = m.end(), 1
-        while i < len(body) and depth:
-            if body[i] == "{":
+        while i < len(masked) and depth:
+            if masked[i] == "{":
                 depth += 1
-            elif body[i] == "}":
+            elif masked[i] == "}":
                 depth -= 1
             i += 1
         out.append(body[m.end():i - 1])
@@ -2417,30 +3299,39 @@ def every_dynamodb_table_uses_a_customer_managed_key():
             # a table whose encryption depends on which one terraform reads.
             if len(sse) != 1:
                 return False
-            if not re.search(r"(?<!\w)enabled\s*=\s*true", sse[0]):
+            if not _whole(sse[0], "enabled", "true"):
                 return False
-            if not re.search(r"(?<!\w)kms_key_arn\s*=\s*aws_kms_key\.[A-Za-z0-9_]+\.arn",
-                             sse[0]):
+            keys = re.findall(r"(?m)^[ \t]*kms_key_arn[ \t]*=[ \t]*(.*?)[ \t]*$", sse[0])
+            if len(keys) != 1 or not re.fullmatch(r"aws_kms_key\.[A-Za-z0-9_]+\.arn", keys[0]):
+                return False
+            # A replica is a copy of the table in another region, encrypted
+            # by a key this block does not name.
+            if _inner_blocks(block, "replica"):
                 return False
     return tables > 0
 
 
 def kubernetes_secrets_use_a_customer_managed_key():
-    """The key is referenced AND the thing it encrypts is secrets.
+    """The key is the stack's own AND the thing it encrypts is secrets: the
+    root hands the cluster the storage module's key, and the one
+    encryption_config uses that variable for secrets alone, each read whole.
 
     Naming the key proves the block exists. Scoping `resources` to anything
     else leaves the key referenced and encrypting nothing, with secrets back
     on the platform default, which is the state SECURITY.md lists as fixed.
     """
-    chunk = _block(_tf("terraform/modules/cluster/main.tf"),
-                   "  encryption_config {")
-    return ("var.kms_key_arn" in chunk
-            and re.search(r'(?<!\w)resources\s*=\s*\[[^\]]*"secrets"', chunk)
-            is not None)
+    eks = _hcl_blocks(_tf("terraform/modules/cluster/main.tf"), "resource", "aws_eks_cluster")
+    enc = _inner_blocks(eks[0][1], "encryption_config") if len(eks) == 1 else []
+    calls = dict(_hcl_blocks(_tf("terraform/main.tf"), "module"))
+    return (len(enc) == 1
+            and _whole(enc[0], "key_arn", "var.kms_key_arn")
+            and _whole(enc[0], "resources", '["secrets"]')
+            and _whole(calls.get("cluster", ""), "kms_key_arn", "module.storage.kms_key_arn"))
 
 
 def public_subnets_do_not_auto_assign_public_ips():
-    """No subnet ANYWHERE in the stack auto-assigns a public IP.
+    """No subnet ANYWHERE in the stack auto-assigns a public IP: every
+    assignment of the flag is the literal false.
 
     It reads every .tf IN THE STACK, not the network module alone. A subnet
     declared in the root module turns the setting back on while the network
@@ -2449,22 +3340,37 @@ def public_subnets_do_not_auto_assign_public_ips():
     check would read.
     """
     for rel in _terraform_tf():
-        if re.search(r"(?<!\w)map_public_ip_on_launch\s*=\s*true", _text(rel)):
+        values = re.findall(r"(?m)(?<!\w)map_public_ip_on_launch[ \t]*=[ \t]*(.*?)[ \t]*$",
+                            _tf(rel))
+        if any(v != "false" for v in values):
             return False
     return True
 
 
-def an_abandoned_run_stops_costing_money():
-    """The expiry rule is present AND enabled.
+# The artifacts bucket's whole lifecycle configuration, whitespace collapsed:
+# one enabled rule, an empty filter so it covers every object, and expiry of
+# noncurrent versions after the retention variable.
+LIFECYCLE = (
+    'bucket = aws_s3_bucket.artifacts.id depends_on = '
+    '[aws_s3_bucket_versioning.artifacts] rule { id = "expire-noncurrent" '
+    'status = "Enabled" filter {} noncurrent_version_expiration { '
+    'noncurrent_days = var.artifact_retention_days } '
+    'abort_incomplete_multipart_upload { days_after_initiation = 3 } }')
 
-    A substring search for the rule's name would pass with the lifecycle
-    configuration's status set to Disabled, while noncurrent versions of
-    every artifact stopped expiring. The status is read as well.
+
+def a_superseded_artifact_version_expires():
+    """The one lifecycle configuration in the stack is LIFECYCLE, exactly.
+
+    Read whole, because each part decides what expires: the status, the
+    filter (a prefix narrows the rule to objects nothing writes), the
+    expiration block and the bucket it is attached to.
     """
-    chunk = _block(_tf("terraform/modules/storage/main.tf"),
-                   'resource "aws_s3_bucket_lifecycle_configuration"')
-    return ("noncurrent_version_expiration" in chunk
-            and re.search(r'(?<!\w)status\s*=\s*"Enabled"', chunk) is not None)
+    found = [(rel, name, " ".join(block.split()))
+             for rel in _terraform_tf()
+             for name, block in _hcl_blocks(
+                 _tf(rel), "resource", "aws_s3_bucket_lifecycle_configuration")]
+    return found == [("terraform/modules/storage/main.tf", "artifacts",
+                      LIFECYCLE)]
 
 
 # The three fields every container's own securityContext must carry, as the
@@ -2510,6 +3416,12 @@ def _opaque(keys, parents):
 
 
 def every_workload_container_is_hardened():
+    """Every manifest is one the checks read, and each container in it is
+    hardened (below)."""
+    return _manifests_sit_where_the_checks_read() and _every_read_container_is_hardened()
+
+
+def _every_read_container_is_hardened():
     """Every container carries the block, and the fields carry their values.
 
     A container is any mapping that sits where Kubernetes or Argo reads one
@@ -2551,8 +3463,11 @@ def every_workload_container_is_hardened():
     while every one of its containers declares RuntimeDefault runs hardened
     today, and this predicate refuses it anyway: a pod-level Unconfined is
     inherited by the next container added that omits a profile of its own. A
-    container with no profile of its own takes the nearest enclosing
-    securityContext's, which is the inheritance Kubernetes applies.
+    container with no profile of its own takes the securityContext of the pod
+    spec that holds it and no other mapping's; for an Argo template's
+    container that is the template's, then the Workflow spec's.
+
+    No container or pod sets runAsUser to 0, and nothing carries a hostPort.
     """
     for rel in _k8s_manifests():
         mappings = [found for doc in _manifest(rel)
@@ -2575,6 +3490,10 @@ def every_workload_container_is_hardened():
             if keys[-1:] == ("capabilities",) and "add" in m:
                 return False
             if "envFrom" in m:
+                return False
+            if "hostPort" in m:
+                return False
+            if keys[-1:] == ("securityContext",) and m.get("runAsUser") == 0:
                 return False
             if keys[-1:] == ("env",) and \
                     not set(m.get("valueFrom") or {}) <= {"fieldRef"}:
@@ -2603,7 +3522,8 @@ def every_workload_container_is_hardened():
             if any(ctx.get(k) is not v for k, v in HARDENED.items()):
                 return False
             if "seccompProfile" not in ctx:
-                pod = next((p["securityContext"] for p in reversed(up)
+                holders = list(up[-1:]) + [p for p in reversed(up[:-1]) if "templates" in p][:1]
+                pod = next((p["securityContext"] for p in holders
                             if isinstance(p.get("securityContext"), dict)),
                            None)
                 if _at(pod, "seccompProfile", "type") != "RuntimeDefault":
@@ -2645,7 +3565,8 @@ def _outside_the_namespace():
 
 
 def the_namespace_enforces_restricted_pod_security():
-    """All three Pod Security labels, not only the one that refuses.
+    """All three Pod Security labels, not only the one that refuses, each at
+    the profile's latest version.
 
     The comment beside them says warn and audit are set to the SAME LEVEL so
     a violation is reported rather than only refused. Reading `enforce` alone
@@ -2669,6 +3590,11 @@ def the_namespace_enforces_restricted_pod_security():
             or _at(space, "metadata", "name") != NAMESPACE:
         return False
     labels = _at(space, "metadata", "labels")
+    # A level is evaluated as of its version label, and an older version of
+    # restricted lacks checks the latest has, so each is latest or unset.
+    if any(_at(labels, "pod-security.kubernetes.io/%s-version" % label)
+           not in (None, "latest") for label in ("enforce", "audit", "warn")):
+        return False
     return all(_at(labels, "pod-security.kubernetes.io/%s" % label)
                == "restricted" for label in ("enforce", "audit", "warn"))
 
@@ -2747,19 +3673,20 @@ def the_artifacts_bucket_refuses_plain_http():
     """The artifacts bucket's policy denies every request not made over TLS.
 
     The Deny names both the bucket and its objects, covers every S3 action,
-    and fires when aws:SecureTransport is false; a policy attached to another
-    bucket does not count.
+    applies to every principal, and fires when aws:SecureTransport is false;
+    a policy attached to another bucket does not count.
     """
     body = _tf("terraform/modules/storage/main.tf")
     for _, chunk in _hcl_blocks(body, "resource", "aws_s3_bucket_policy"):
         if not _configures_bucket(chunk, "artifacts"):
             continue
-        m = re.search(r"(?<!\w)policy\s*=\s*data\.aws_iam_policy_document\."
-                      r"([A-Za-z0-9_]+)\.json", chunk)
+        pols = re.findall(r"(?m)^[ \t]*policy[ \t]*=[ \t]*(.*?)[ \t]*$", chunk)
+        m = (re.fullmatch(r"data\.aws_iam_policy_document\.([A-Za-z0-9_]+)\.json",
+                          pols[0]) if len(pols) == 1 else None)
         if m is None:
             return False
         for st in _policy_statements(body, '%s "%s"' % (DOC, m.group(1))):
-            if not re.search(r'(?<!\w)effect\s*=\s*"Deny"', st):
+            if _effect(st) != "Deny":
                 continue
             if "s3:*" not in _actions_in(st):
                 continue
@@ -2767,9 +3694,16 @@ def the_artifacts_bucket_refuses_plain_http():
                     "aws_s3_bucket.artifacts.arn",
                     '"${aws_s3_bucket.artifacts.arn}/*"'}:
                 continue
-            if re.search(r'(?<!\w)test\s*=\s*"Bool"\s*\n\s*variable\s*=\s*'
-                         r'"aws:SecureTransport"\s*\n\s*values\s*=\s*'
-                         r'\["false"\]', st):
+            # Exactly the one condition: IAM ANDs a statement's conditions,
+            # so a second one narrows the refusal to whatever it also names.
+            if _conditions(st) != [("Bool", "aws:SecureTransport",
+                                    frozenset({"false"}))]:
+                continue
+            # The Deny names every principal: one principals block, read
+            # whole (_actions_in has already refused a not_principals).
+            who = _inner_blocks(st, "principals")
+            if (len(who) == 1 and _whole(who[0], "type", '"*"')
+                    and _whole(who[0], "identifiers", '["*"]')):
                 return True
     return False
 
@@ -2782,15 +3716,16 @@ def the_bucket_name_carries_the_account_id():
     for name, chunk in _hcl_blocks(body, "resource", "aws_s3_bucket"):
         if name != "artifacts":
             continue
-        m = re.search(r'(?<!\w)bucket\s*=\s*"([^"\n]*)"', chunk)
-        return m is not None and m.group(1).endswith(
-            "${data.aws_caller_identity.current.account_id}")
+        names = re.findall(r"(?m)^[ \t]*bucket[ \t]*=[ \t]*(.*?)[ \t]*$", chunk)
+        return len(names) == 1 and re.fullmatch(
+            r'"[^"\n]*\$\{data\.aws_caller_identity\.current\.account_id\}"',
+            names[0]) is not None
     return False
 
 
 def the_nodes_require_imdsv2_one_hop_away():
-    """Every node group launches from a template requiring IMDSv2 tokens
-    with a response hop limit of one."""
+    """Every node group launches from the latest version of a template
+    requiring IMDSv2 tokens with a response hop limit of one."""
     templates = {}
     groups = []
     for rel in _terraform_tf():
@@ -2809,12 +3744,21 @@ def the_nodes_require_imdsv2_one_hop_away():
                       r"\.id\b", lt[0])
         if m is None or m.group(1) not in templates:
             return False
+        # A pinned version would keep the nodes on a template revision that
+        # a later metadata_options change never reaches.
+        if not re.search(r"(?m)(?<!\w)version\s*=\s*aws_launch_template\.%s\.latest_version\s*$"
+                         % re.escape(m.group(1)), _without_hcl_comments(lt[0])):
+            return False
         meta = _inner_blocks(templates[m.group(1)], "metadata_options")
         if len(meta) != 1:
             return False
-        if not re.search(r'(?<!\w)http_tokens\s*=\s*"required"', meta[0]):
+        meta = [_without_hcl_comments(meta[0])]
+        # Each value read to the end of its line, so an expression that
+        # starts with the right token is not taken for it.
+        if not re.search(r'(?m)(?<!\w)http_tokens\s*=\s*"required"\s*$',
+                         meta[0]):
             return False
-        if not re.search(r"(?<!\w)http_put_response_hop_limit\s*=\s*1\b",
+        if not re.search(r"(?m)(?<!\w)http_put_response_hop_limit\s*=\s*1\s*$",
                          meta[0]):
             return False
     return True
@@ -2871,8 +3815,10 @@ def _service_spec(spec):
             for port in out["ports"]]
     return out
 
-EXPECTED_NETPOL_SHA256 = "bfc5fb9ba27a95246a72f540c157bcd135d22087fd681713511af15a5e03bbfa"
+EXPECTED_NETPOL_SHA256 = "14d82455664902d1c2ad9858b849d3fefc7add22b6a54d94177e244de30d1d03"
 MLFLOW_CLIENT_LABEL = "fleetrb.io/mlflow-client"
+# The pipeline steps that talk to MLflow, and so the only ones labeled.
+MLFLOW_CLIENT_TEMPLATES = ("train", "evaluate", "register")
 
 
 def only_the_pipelines_pods_reach_mlflow():
@@ -2898,6 +3844,11 @@ def only_the_pipelines_pods_reach_mlflow():
     other kind and every other labels mapping is counted where it sits. A
     pod template that is an alias of its object's metadata counts as a pod
     template.
+
+    The label is on the templates MLFLOW_CLIENT_TEMPLATES names inside the
+    Workflow, each carrying exactly that one label, and nowhere else: not on
+    promote, which runs as release, and not in a workflow-wide podMetadata,
+    which would put it on promote too.
     """
     body = _text("k8s/networkpolicy.yaml").encode()
     if hashlib.sha256(body).hexdigest() != EXPECTED_NETPOL_SHA256:
@@ -2919,6 +3870,23 @@ def only_the_pipelines_pods_reach_mlflow():
                        and isinstance(m.get("labels"), dict)
                        and MLFLOW_CLIENT_LABEL in m["labels"]})
     if carriers != ["k8s/pipeline-workflow.yaml"]:
+        return False
+    spec = _at(_workflow(), "spec")
+    templates = _at(spec, "templates")
+    if not isinstance(spec, dict) or not isinstance(templates, list):
+        return False
+    labeled = sorted(_at(t, "name") for t in templates
+                      if isinstance(t, dict) and "metadata" in t)
+    if labeled != sorted(MLFLOW_CLIENT_TEMPLATES) or any(
+            _at(t, "metadata") != {"labels": {MLFLOW_CLIENT_LABEL: "true"}}
+            for t in templates if isinstance(t, dict) and "metadata" in t):
+        return False
+    in_workflow = [m for rel, doc in _k8s_documents()
+                   if rel == "k8s/pipeline-workflow.yaml"
+                   for m, _, _ in _walk_keyed(doc)
+                   if isinstance(m.get("labels"), dict)
+                   and MLFLOW_CLIENT_LABEL in m["labels"]]
+    if len(in_workflow) != len(MLFLOW_CLIENT_TEMPLATES):
         return False
     # The policy selects `app: mlflow`, so the MLflow pod template must be
     # the only object in k8s/ that carries it.
@@ -2945,8 +3913,7 @@ def every_kms_key_rotates():
     keys = []
     for rel in _terraform_tf():
         keys += [c for _, c in _hcl_blocks(_tf(rel), "resource", "aws_kms_key")]
-    return bool(keys) and all(
-        re.search(r"(?<!\w)enable_key_rotation\s*=\s*true\b", k) for k in keys)
+    return bool(keys) and all(_whole(k, "enable_key_rotation", "true") for k in keys)
 
 
 def the_cni_enforces_network_policy():
@@ -3119,11 +4086,22 @@ def only_the_approver_group_may_resume():
     anywhere else, bind, escalate, a token for another account, pods,
     cronworkflows, fails by existing, without a list of dangerous verbs
     having to name it. The reading below states what the pinned file grants.
+
+    The group can also be reached from the AWS side: an EKS access entry maps
+    an IAM principal, such as the role a service account assumes, into a
+    Kubernetes group with no RBAC object in k8s/. So the stack declares no
+    access entry, no access policy association and no `access_config`.
     """
     body = _text("k8s/rbac.yaml").encode()
     if hashlib.sha256(body).hexdigest() != EXPECTED_RBAC_SHA256:
         raise ValueError("k8s/rbac.yaml is not the file EXPECTED_RBAC_SHA256 "
                          "pins; read the edit and re-pin it")
+    for rel in _terraform_tf():
+        tf = _tf(rel)
+        if re.search(r'resource\s+"?aws_eks_access_(?:entry|policy_association)(?![A-Za-z0-9_])', tf):
+            return False
+        if re.search(r'(?<![A-Za-z0-9_])access_config\s*\{', tf):
+            return False
     if any(rel != "k8s/rbac.yaml" for rel, d in _k8s_documents()
            if d["kind"] in RBAC_KINDS
            or str(d.get("apiVersion", "")).startswith(
@@ -3159,11 +4137,65 @@ def only_the_approver_group_may_resume():
 # A falsifier is (path, text to find, text to put in its place).
 
 INVARIANTS = [
+    ("the image repository uses the stack key", "terraform/modules/storage/main.tf",
+     "One customer managed key for the artifacts bucket, both DynamoDB tables, the "
+     "ECR repository and the EKS secrets.",
+     the_image_repository_uses_the_stack_key,
+     [      ('terraform/modules/storage/main.tf',
+       '    encryption_type = "KMS"\n    kms_key         = aws_kms_key.this.arn\n',
+       '    encryption_type = "AES256"\n'),
+      ('terraform/modules/storage/main.tf',
+       '    encryption_type = "KMS"\n    kms_key         = aws_kms_key.this.arn\n',
+       '    encryption_type = "KMS"\n'),
+     ]),
+
+    ("no argument in the stack branches or compares but the listed ones", "SECURITY.md",
+     "No argument in the stack branches or compares except the lines the checker lists",
+     no_argument_in_the_stack_branches_or_compares_but_the_listed_ones,
+     [('terraform/modules/storage/main.tf', '  force_destroy = true\n}\n', '  force_destroy = [for b in [true, false] : b if b][0]\n}\n'),
+      ('terraform/modules/storage/main.tf', '  force_destroy = true\n}\n', '  force_destroy = "%{ if true }true%{ else }false%{ endif }"\n}\n'),
+            ('terraform/modules/identity/main.tf',
+       '  role   = aws_iam_role.trainer.id\n  policy = data.aws_iam_policy_document.trainer.json\n',
+       '  role   = aws_iam_role.trainer.id\n  policy = data.aws_iam_policy_document.trainer.json == "" ? "" : data.aws_iam_policy_document.release.json\n'),
+      ('terraform/modules/storage/main.tf',
+       '    status = "Enabled"\n  }\n}\n\nresource "aws_s3_bucket_public',
+       '    status = "Enabled" == "" ? "Enabled" : "Suspended"\n  }\n}\n\nresource "aws_s3_bucket_public'),
+      ('terraform/modules/identity/main.tf',
+       '    actions   = ["kms:Decrypt"]\n    resources = [var.kms_key_arn]\n  }\n}\n\n# DELIBERATELY OVER-PERMISSIVE',
+       '    actions   = ["kms:Decrypt"]\n    resources = [var.kms_key_arn]\n  }\n\n  statement {\n    effect    = "Allow"\n    actions   = [] == null ? null : ["dynamodb:*"]\n    resources = [var.registry_table_arn]\n  }\n}\n\n# DELIBERATELY OVER-PERMISSIVE'),
+      ('terraform/modules/storage/main.tf',
+       '    scan_on_push = true\n',
+       '    scan_on_push = true && false\n'),
+     ]),
+
     ("the EKS public endpoint is off by default", "SECURITY.md",
      "The EKS API server's public endpoint is off unless `public_access_cidrs` "
      "is set to something a person chose.",
      public_endpoint_is_off_by_default,
-     [("terraform/variables.tf", "  default     = []",
+     [('terraform/variables.tf', 'variable "public_access_cidrs" {\n  description = <<-EOT\n    CIDRs allowed to reach the EKS public endpoint. THE DEFAULT IS EMPTY, which\n    turns the public endpoint off and leaves only private access. Opening it to\n    0.0.0.0/0 puts the API server on the internet, so the value has to be\n    chosen rather than inherited.\n  EOT\n  type        = list(string)\n  default     = []\n}', 'locals {\n  probe = "${"x" /* " */ }"\n}\n\n/* Superseded definition, kept for the staged rollout.\nvariable "public_access_cidrs" {\n  description = <<-EOT\n    CIDRs allowed to reach the EKS public endpoint. THE DEFAULT IS EMPTY, which\n    turns the public endpoint off and leaves only private access. Opening it to\n    0.0.0.0/0 puts the API server on the internet, so the value has to be\n    chosen rather than inherited.\n  EOT\n  type        = list(string)\n  default     = []\n}\n*/\nvariable "public_access_cidrs" {\n  description = <<-EOT\n    CIDRs allowed to reach the EKS public endpoint. THE DEFAULT IS EMPTY, which\n    turns the public endpoint off and leaves only private access. Opening it to\n    0.0.0.0/0 puts the API server on the internet, so the value has to be\n    chosen rather than inherited.\n  EOT\n  type        = list(string)\n  default     = ["0.0.0.0/0"]\n}'),
+      # The flag commented out after a string holding the literal escape
+      # "$${", which opens no interpolation, so the comment is a comment.
+      ('terraform/modules/cluster/main.tf',
+       '  vpc_config {\n    subnet_ids              = var.subnet_ids\n'
+       '    endpoint_private_access = true\n'
+       '    endpoint_public_access  = length(var.public_access_cidrs) > 0\n',
+       '  tags = { Note = "$${" }\n\n  vpc_config {\n'
+       '    subnet_ids              = var.subnet_ids\n'
+       '    endpoint_private_access = true\n    /*\n'
+       '    endpoint_public_access  = length(var.public_access_cidrs) > 0\n    */\n'),
+      ('terraform/modules/cluster/main.tf',
+       '    endpoint_public_access  = length(var.public_access_cidrs) > 0\n',
+       '    endpoint_public_access  = length(var.public_access_cidrs) >= 0\n'),
+      ('terraform/modules/cluster/main.tf',
+       '    endpoint_public_access  = length(var.public_access_cidrs) > 0\n',
+       '    endpoint_public_access  = length(var.public_access_cidrs) > 0 || data.aws_partition.current.partition != ""\n'),
+      ('terraform/modules/cluster/main.tf',
+       '    endpoint_private_access = true\n',
+       '    endpoint_private_access = false\n'),
+      ('terraform/modules/cluster/main.tf',
+       '    public_access_cidrs     = var.public_access_cidrs\n',
+       '    public_access_cidrs     = ["0.0.0.0/0"]\n'),
+      ("terraform/variables.tf", "  default     = []",
        '  default     = ["0.0.0.0/0"]'),
       # The decoy reached through a heredoc's unpaired quote. A heredoc body
       # is literal text, so a lone `"` in a description is legal HCL, and a
@@ -3238,7 +4270,7 @@ INVARIANTS = [
       # AND SILENCE, which would otherwise be the cheapest way past both.
       ("terraform/outputs.tf",
        '  description = "The only identity permitted to write the desired '
-       'pointer."\n',
+       'pointer while create_overpermissive_role is false (the default)."\n',
        "")]),
 
     ("the trainer cannot write the approval field",
@@ -3246,7 +4278,46 @@ INVARIANTS = [
      "It cannot approve and it cannot move the desired-version pointer, which "
      "is the separation the gate",
      trainer_cannot_write_the_approval_field,
-     [      # The comment dimension. Wrapping the condition in `/* */` leaves every
+     [      ('terraform/modules/identity/main.tf',
+       '      "dynamodb:DeleteItem",\n    ]\n    resources = [var.registry_table_arn]\n',
+       '      "dynamodb:DeleteItem",\n    ]\n    resources = [var.registry_table_arn] == null ? null : [var.audit_table_arn]\n'),
+      # The two table ARNs swapped in the root call, and in the storage
+      # outputs, and the bucket given as every bucket.
+      ("terraform/main.tf",
+       "  registry_table_arn         = module.storage.registry_table_arn\n"
+       "  audit_table_arn            = module.storage.audit_table_arn\n",
+       "  registry_table_arn         = module.storage.audit_table_arn\n"
+       "  audit_table_arn            = module.storage.registry_table_arn\n"),
+      ("terraform/modules/storage/main.tf",
+       'output "registry_table_arn" { value = aws_dynamodb_table.registry.arn }',
+       'output "registry_table_arn" { value = aws_dynamodb_table.audit.arn }'),
+      ("terraform/main.tf",
+       "  artifacts_bucket_arn       = module.storage.artifacts_bucket_arn\n",
+       '  artifacts_bucket_arn       = "arn:aws:s3:::*"\n'),
+      ("terraform/modules/cluster/main.tf",
+       'output "oidc_provider_arn" { value = aws_iam_openid_connect_provider.this.arn }',
+       'output "oidc_provider_arn" { value = var.kms_key_arn }'),
+# The PartiQL Deny dropped, and narrowed to two of the three writes.
+      ("terraform/modules/identity/main.tf",
+       '      "dynamodb:PartiQLInsert",\n      "dynamodb:PartiQLUpdate",\n'
+       '      "dynamodb:PartiQLDelete",\n',
+       '      "dynamodb:PartiQLInsert",\n      "dynamodb:PartiQLUpdate",\n'),
+      # The pointer Deny turned into an Allow by an expression that still
+      # holds the text of a Deny.
+      ("terraform/modules/identity/main.tf",
+       '  statement {\n    effect = "Deny"\n    actions = [\n'
+       '      "dynamodb:PutItem",',
+       '  statement {\n    effect = lookup({ effect = "Deny" }, "none", "Allow")\n'
+       '    actions = [\n      "dynamodb:PutItem",'),
+      ("terraform/modules/identity/main.tf",
+       '    ]\n    resources = [var.registry_table_arn]\n  }\n\n'
+       '  # The artifacts bucket',
+       '    ]\n    resources = [var.registry_table_arn]\n'
+       '    condition {\n      test     = "ForAnyValue:StringEquals"\n'
+       '      variable = "dynamodb:Attributes"\n'
+       '      values   = ["desired"]\n    }\n  }\n\n'
+       '  # The artifacts bucket'),
+      # The comment dimension. Wrapping the condition in `/* */` leaves every
       # pattern that describes it matching while terraform reads none of it,
       # so only a blanking reader rejects this.
       ("terraform/modules/identity/main.tf",
@@ -3318,14 +4389,60 @@ INVARIANTS = [
        '      "dynamodb:UpdateItem",\n', ""),
       ("terraform/modules/identity/main.tf",
        'test     = "ForAnyValue:StringEquals"',
-       'test     = "ForAllValues:StringEquals"')]),
+       'test     = "ForAllValues:StringEquals"'),
+      # A second registry Allow whose own condition is always true, and a
+      # second condition on the Deny, which IAM ANDs with the first.
+      ("terraform/modules/identity/main.tf",
+       '    actions   = ["dynamodb:PutItem"]\n    resources = [var.audit_table_arn]\n'
+       '  }\n\n  # AND AN EXPLICIT',
+       '    actions   = ["dynamodb:PutItem"]\n    resources = [var.audit_table_arn]\n'
+       '  }\n\n  statement {\n    effect    = "Allow"\n'
+       '    actions   = ["dynamodb:PutItem"]\n    resources = [var.registry_table_arn]\n\n'
+       '    condition {\n      test     = "ForAllValues:StringLike"\n'
+       '      variable = "dynamodb:Attributes"\n      values   = ["*"]\n    }\n'
+       '  }\n\n  # AND AN EXPLICIT'),
+      ("terraform/modules/identity/main.tf",
+       '      test     = "ForAnyValue:StringEquals"\n'
+       '      variable = "dynamodb:Attributes"\n'
+       '      values   = ["desired", "approved_by"]\n    }\n',
+       '      test     = "ForAnyValue:StringEquals"\n'
+       '      variable = "dynamodb:Attributes"\n'
+       '      values   = ["desired", "approved_by"]\n    }\n\n'
+       '    condition {\n      test     = "Bool"\n'
+       '      variable = "aws:SecureTransport"\n      values   = ["false"]\n    }\n')]),
 
     ("the robot has no write anywhere",
      "terraform/modules/identity/main.tf",
      "THE ROBOT reads. It has no write anywhere, which is what makes a "
      "compromised robot unable to promote anything to the rest of the fleet.",
      the_robot_has_no_write_anywhere,
-     [# A merged document. `source_policy_documents` is a real attribute of
+     [      ('terraform/modules/identity/main.tf',
+       '    actions   = ["kms:Decrypt"]\n    resources = [var.kms_key_arn]\n  }\n}\n\n# DELIBERATELY OVER-PERMISSIVE',
+       '    actions   = ["kms:Decrypt"]\n    resources = [var.kms_key_arn]\n  }\n\n  statement {\n    effect    = "Allow"\n    actions   = [] == null ? null : ["dynamodb:*"]\n    resources = [var.registry_table_arn]\n  }\n}\n\n# DELIBERATELY OVER-PERMISSIVE'),
+      ('terraform/modules/identity/main.tf',
+       '    actions   = ["s3:GetObject"]\n',
+       '    actions   = ["s3:GetObject"] == null ? null : ["s3:*"]\n'),
+      # Its reads reaching the audit log, every bucket, and every key.
+      ("terraform/modules/identity/main.tf",
+       '    actions   = ["dynamodb:GetItem", "dynamodb:Query"]\n'
+       '    resources = [var.registry_table_arn]\n',
+       '    actions   = ["dynamodb:GetItem", "dynamodb:Query"]\n'
+       '    resources = [var.registry_table_arn, var.audit_table_arn]\n'),
+      ("terraform/modules/identity/main.tf",
+       '    resources = ["${var.artifacts_bucket_arn}/models/*"]\n  }\n\n'
+       '  statement {\n    effect    = "Allow"\n'
+       '    actions   = ["dynamodb:GetItem", "dynamodb:Query"]',
+       '    resources = ["arn:aws:s3:::*"]\n  }\n\n'
+       '  statement {\n    effect    = "Allow"\n'
+       '    actions   = ["dynamodb:GetItem", "dynamodb:Query"]'),
+      ("terraform/modules/identity/main.tf",
+       '  # registry table, which the same key encrypts.\n  statement {\n'
+       '    effect    = "Allow"\n'
+       '    actions   = ["kms:Decrypt"]\n    resources = [var.kms_key_arn]\n',
+       '  # registry table, which the same key encrypts.\n  statement {\n'
+       '    effect    = "Allow"\n'
+       '    actions   = ["kms:Decrypt"]\n    resources = ["*"]\n'),
+# A merged document. `source_policy_documents` is a real attribute of
       # this provider and IAM evaluates the merged result, so a write arrives
       # without any `actions` line in the document this predicate reads.
       ("terraform/modules/identity/main.tf",
@@ -3361,10 +4478,32 @@ INVARIANTS = [
 
     ("the release identity cannot write artifacts",
      "terraform/modules/identity/main.tf",
-     "It holds no S3 and no ECR permission at all, so it cannot write an "
-     "artifact and cannot introduce a model of its own.",
+     "It holds no S3 and no ECR permission at all, and its pod carries no "
+     "MLflow client label",
      the_release_identity_cannot_write_artifacts,
-     [("terraform/modules/identity/main.tf",
+     [      ('terraform/modules/identity/main.tf',
+       "  # Both tables are encrypted with the stack's key, and DynamoDB decrypts a\n",
+       '  statement {\n    effect    = "Allow"\n    actions   = [] == null ? null : ["s3:*", "ecr:*"]\n    resources = [var.audit_table_arn] == null ? null : ["*"]\n  }\n\n  # Both tables are encrypted with the stack\'s key, and DynamoDB decrypts a\n'),
+      ('terraform/modules/identity/main.tf',
+       '  statement {\n    effect    = "Allow"\n    actions   = ["dynamodb:PutItem"]\n    resources = [var.audit_table_arn]\n  }\n}\n',
+       '  statement {\n    effect    = "Allow"\n    actions   = ["dynamodb:PutItem"] == null ? null : ["s3:*", "ecr:*"]\n    resources = [var.audit_table_arn] == null ? null : ["*"]\n  }\n}\n'),
+      # Its PutItem reaching another table, and every table.
+      ("terraform/modules/identity/main.tf",
+       'data "aws_iam_policy_document" "release" {\n  statement {\n'
+       '    effect    = "Allow"\n'
+       '    actions   = ["dynamodb:PutItem", "dynamodb:GetItem"]\n'
+       '    resources = [var.registry_table_arn]\n',
+       'data "aws_iam_policy_document" "release" {\n  statement {\n'
+       '    effect    = "Allow"\n'
+       '    actions   = ["dynamodb:PutItem", "dynamodb:GetItem"]\n'
+       '    resources = [var.registry_table_arn, "arn:aws:dynamodb:us-east-1:'
+       '111122223333:table/billing-ledger"]\n'),
+      ("terraform/modules/identity/main.tf",
+       '    actions   = ["dynamodb:PutItem"]\n    resources = [var.audit_table_arn]\n'
+       '  }\n}\n\n# THE ROBOT',
+       '    actions   = ["dynamodb:PutItem"]\n    resources = ["*"]\n'
+       '  }\n}\n\n# THE ROBOT'),
+("terraform/modules/identity/main.tf",
        'data "aws_iam_policy_document" "release" {',
        'data "aws_iam_policy_document" "release" {\n'
        "  statement {\n"
@@ -3387,13 +4526,31 @@ INVARIANTS = [
        '    effect    = "Allow"\n'
        '    actions   = ["ecr:PutImage"]\n'
        '    resources = ["*"]\n'
-       "  }\n")]),
+       "  }\n"),
+      # The tables' key reached through S3, which is how a model is read.
+      ("terraform/modules/identity/main.tf",
+       "  # needs kms:Decrypt on it. The condition limits it to calls DynamoDB makes.\n"
+       "  statement {\n    effect    = \"Allow\"\n"
+       '    actions   = ["kms:Decrypt"]\n    resources = [var.kms_key_arn]\n\n'
+       '    condition {\n      test     = "StringLike"\n'
+       '      variable = "kms:ViaService"\n'
+       '      values   = ["dynamodb.*.amazonaws.com"]',
+       "  # needs kms:Decrypt on it. The condition limits it to calls DynamoDB makes.\n"
+       "  statement {\n    effect    = \"Allow\"\n"
+       '    actions   = ["kms:Decrypt"]\n    resources = [var.kms_key_arn]\n\n'
+       '    condition {\n      test     = "StringLike"\n'
+       '      variable = "kms:ViaService"\n'
+       '      values   = ["s3.*.amazonaws.com"]')]),
 
     ("the artifacts bucket is versioned", "SECURITY.md",
      "The artifacts bucket is versioned and encrypted with a customer managed "
      "key",
      the_artifacts_bucket_is_versioned,
-     [("terraform/modules/storage/main.tf",
+     [('terraform/modules/storage/main.tf', '  force_destroy = true\n}\n', '  force_destroy = true\n\n  versioning {\n    enabled = false\n  }\n}\n'),
+            ('terraform/modules/storage/main.tf',
+       '    status = "Enabled"\n  }\n}\n\nresource "aws_s3_bucket_public',
+       '    status = "Enabled" == "" ? "Enabled" : "Suspended"\n  }\n}\n\nresource "aws_s3_bucket_public'),
+      ("terraform/modules/storage/main.tf",
        "  versioning_configuration {\n    status = \"Enabled\"",
        "  versioning_configuration {\n    status = \"Suspended\""),
       # The second dimension: WHICH BUCKET. The falsifier above turns
@@ -3410,7 +4567,13 @@ INVARIANTS = [
      "The artifacts bucket is versioned and encrypted with a customer managed "
      "key",
      the_bucket_uses_a_customer_managed_key,
-     [("terraform/modules/storage/main.tf",
+     [      ('terraform/modules/storage/main.tf',
+       '      kms_master_key_id = aws_kms_key.this.arn\n',
+       '      kms_master_key_id = aws_kms_key.this.arn == "" ? aws_kms_key.this.arn : "alias/aws/s3"\n'),
+      ('terraform/modules/storage/main.tf',
+       '      sse_algorithm     = "aws:kms"\n',
+       '      sse_algorithm     = "aws:kms" == "" ? "aws:kms" : "AES256"\n'),
+      ("terraform/modules/storage/main.tf",
        'sse_algorithm     = "aws:kms"', 'sse_algorithm     = "AES256"'),
       # The key clause on its own. The entry above changes the ALGORITHM, so
       # it says nothing about whether the customer-managed key is still the
@@ -3431,7 +4594,16 @@ INVARIANTS = [
     ("both DynamoDB tables use a customer managed key", "SECURITY.md",
      "the S3 bucket and the DynamoDB tables use a customer managed key",
      every_dynamodb_table_uses_a_customer_managed_key,
-     [("terraform/modules/storage/main.tf",
+     [      ('terraform/modules/storage/main.tf',
+       '    kms_key_arn = aws_kms_key.this.arn\n  }\n}\n\n# The audit log.',
+       '    kms_key_arn = aws_kms_key.this.arn == "" ? aws_kms_key.this.arn : null\n  }\n}\n\n# The audit log.'),
+      ('terraform/modules/storage/main.tf',
+       '    enabled     = true\n    kms_key_arn = aws_kms_key.this.arn\n  }\n}\n\n# The audit log.',
+       '    enabled     = true && false\n    kms_key_arn = aws_kms_key.this.arn\n  }\n}\n\n# The audit log.'),
+      ('terraform/modules/storage/main.tf',
+       '    kms_key_arn = aws_kms_key.this.arn\n  }\n}\n\n# The audit log.',
+       '    kms_key_arn = aws_kms_key.this.arn\n  }\n\n  replica {\n    region_name = "us-west-2"\n  }\n}\n\n# The audit log.'),
+      ("terraform/modules/storage/main.tf",
        'resource "aws_dynamodb_table" "registry" {',
        'resource "aws_dynamodb_table" "registry" {\n'
        "  server_side_encryption {\n    enabled = true\n  }"),
@@ -3503,7 +4675,13 @@ INVARIANTS = [
     ("Kubernetes secrets use a customer managed key", "SECURITY.md",
      "Kubernetes secrets are envelope-encrypted with the stack's key",
      kubernetes_secrets_use_a_customer_managed_key,
-     [      # The comment dimension: secrets back on the platform default key.
+     [('terraform/main.tf',
+       '  kms_key_arn         = module.storage.kms_key_arn\n',
+       '  kms_key_arn         = "arn:aws:kms:us-east-2:111122223333:alias/aws/eks"\n'),
+      ('terraform/modules/cluster/main.tf',
+       '      key_arn = var.kms_key_arn\n',
+       '      key_arn = "arn:aws:kms:us-east-2:111122223333:key/0000"\n'),
+            # The comment dimension: secrets back on the platform default key.
       ("terraform/modules/cluster/main.tf", "  encryption_config {",
        "  /*\n  encryption_config {"),
 ("terraform/modules/cluster/main.tf", "key_arn = var.kms_key_arn",
@@ -3514,7 +4692,13 @@ INVARIANTS = [
     ("public subnets do not auto-assign public IPs", "SECURITY.md",
      "subnets do not auto-assign public IPs",
      public_subnets_do_not_auto_assign_public_ips,
-     [("terraform/modules/network/main.tf",
+     [('terraform/modules/network/main.tf',
+       '  map_public_ip_on_launch = false\n',
+       '  map_public_ip_on_launch = !false\n'),
+      ('terraform/modules/network/main.tf',
+       '  map_public_ip_on_launch = false\n',
+       '  map_public_ip_on_launch = "true"\n'),
+      ("terraform/modules/network/main.tf",
        "map_public_ip_on_launch = false",
        "map_public_ip_on_launch = true"),
       ("terraform/main.tf", 'module "identity" {',
@@ -3525,15 +4709,24 @@ INVARIANTS = [
        "}\n\n"
        'module "identity" {')]),
 
-    ("an abandoned run stops costing money",
+    ("a superseded artifact version expires",
      "terraform/variables.tf",
-     "Lifecycle expiry so an abandoned run stops costing money",
-     an_abandoned_run_stops_costing_money,
+     "Days a superseded artifact version is kept before it expires. The "
+     "current version of an object does not expire",
+     a_superseded_artifact_version_expires,
      [("terraform/modules/storage/main.tf", "noncurrent_version_expiration",
        "noncurrent_version_retained"),
       ("terraform/modules/storage/main.tf",
        '    id     = "expire-noncurrent"\n    status = "Enabled"',
-       '    id     = "expire-noncurrent"\n    status = "Disabled"')]),
+       '    id     = "expire-noncurrent"\n    status = "Disabled"'),
+      # The rule narrowed to a prefix no object is written under.
+      ("terraform/modules/storage/main.tf", "    filter {}\n",
+       '    filter {\n      prefix = "no-such-prefix/"\n    }\n'),
+      # The current version made to expire as well.
+      ("terraform/modules/storage/main.tf",
+       "    abort_incomplete_multipart_upload {",
+       "    expiration {\n      days = 1\n    }\n\n"
+       "    abort_incomplete_multipart_upload {")]),
 
     ("every workload container is hardened", "SECURITY.md",
      "Every workload container runs as non-root with a read-only root "
@@ -3541,7 +4734,24 @@ INVARIANTS = [
      "privileged or adds a Linux capability, and no pod shares the node's "
      "network, PID or IPC namespace or mounts a host path.",
      every_workload_container_is_hardened,
-     [
+     [('k8s/extra/fleet-b.yaml',
+       None,
+       'apiVersion: v1\nkind: Pod\nmetadata:\n  name: fleet-b\n  namespace: fleetrb\nspec:\n  containers:\n    - name: fleet\n      image: IMAGE_URI@sha256:IMAGE_DIGEST\n'),
+      ('deploy/priv.yaml',
+       None,
+       'apiVersion: v1\nkind: Pod\nmetadata:\n  name: priv\n  namespace: fleetrb\nspec:\n  hostPID: true\n  containers:\n    - name: priv\n      image: x\n      securityContext:\n        privileged: true\n'),
+      
+      # A pod's securityContext written on the pod template, which
+      # Kubernetes does not read, over a container with no profile of its own.
+      ("k8s/fleet.yaml",
+       '    spec:\n      serviceAccountName: robot\n      automountServiceAccountToken: false\n      securityContext:\n        runAsNonRoot: true\n        runAsUser: 10001\n        runAsGroup: 10001\n        fsGroup: 10001\n        seccompProfile:\n          type: RuntimeDefault\n      containers:\n        - name: robot\n          image: IMAGE_URI@sha256:IMAGE_DIGEST\n          command: ["python3", "-m", "fleet.entrypoint"]\n          env:\n            - name: ROBOT_ID\n              valueFrom:\n                fieldRef:\n                  fieldPath: metadata.name\n            - name: POLL_EVERY_FRAMES\n              value: "120"\n            - name: REGISTRY_TABLE\n              value: REGISTRY_TABLE_NAME\n          resources:\n            requests:\n              cpu: 100m\n              memory: 128Mi\n            limits:\n              cpu: 500m\n              memory: 512Mi\n          securityContext:\n            allowPrivilegeEscalation: false\n            readOnlyRootFilesystem: true\n            runAsNonRoot: true\n            runAsUser: 10001\n            runAsGroup: 10001\n            seccompProfile:\n              type: RuntimeDefault\n',
+       '    securityContext:\n      runAsNonRoot: true\n      seccompProfile:\n        type: RuntimeDefault\n    spec:\n      serviceAccountName: robot\n      automountServiceAccountToken: false\n      containers:\n        - name: robot\n          image: IMAGE_URI@sha256:IMAGE_DIGEST\n          command: ["python3", "-m", "fleet.entrypoint"]\n          env:\n            - name: ROBOT_ID\n              valueFrom:\n                fieldRef:\n                  fieldPath: metadata.name\n            - name: POLL_EVERY_FRAMES\n              value: "120"\n            - name: REGISTRY_TABLE\n              value: REGISTRY_TABLE_NAME\n          resources:\n            requests:\n              cpu: 100m\n              memory: 128Mi\n            limits:\n              cpu: 500m\n              memory: 512Mi\n          securityContext:\n            allowPrivilegeEscalation: false\n            readOnlyRootFilesystem: true\n            runAsNonRoot: true\n            runAsUser: 10001\n            runAsGroup: 10001\n'),
+      # A container port published on the node, and a container run as uid 0.
+      ("k8s/mlflow.yaml", "            - containerPort: 5000\n",
+       "            - containerPort: 5000\n              hostPort: 5000\n"),
+      ("k8s/fleet.yaml", "            runAsUser: 10001\n", "            runAsUser: 0\n"),
+      ("k8s/fleet.yaml", "        runAsUser: 10001\n        runAsGroup: 10001\n        fsGroup: 10001\n",
+       "        runAsUser: 0\n        runAsGroup: 10001\n        fsGroup: 10001\n"),
       # A pod given a service-account token: set true, the line gone, and
       # true written beside the old line kept as a comment.
       ("k8s/mlflow.yaml", "      automountServiceAccountToken: false\n",
@@ -3939,6 +5149,15 @@ INVARIANTS = [
       ("k8s/namespace.yaml",
        "pod-security.kubernetes.io/warn: restricted",
        "pod-security.kubernetes.io/warn: privileged"),
+      # The enforced level pinned to a version without the newer checks.
+      ("k8s/namespace.yaml",
+       "pod-security.kubernetes.io/enforce-version: latest",
+       "pod-security.kubernetes.io/enforce-version: v1.0"),
+      # The audited level pinned the same way.
+      ("k8s/namespace.yaml",
+       "    pod-security.kubernetes.io/audit: restricted\n",
+       "    pod-security.kubernetes.io/audit: restricted\n"
+       "    pod-security.kubernetes.io/audit-version: v1.0\n"),
       # audit set to privileged.
       ("k8s/namespace.yaml",
        "pod-security.kubernetes.io/audit: restricted",
@@ -4082,15 +5301,20 @@ INVARIANTS = [
        "      - name: trivy, no critical, high or medium misconfiguration\n"
        "        continue-on-error: true\n"),
       (".github/workflows/ci.yml",
-       "config /src --quiet --exit-code 1 --severity CRITICAL,HIGH,MEDIUM",
-       "config /src --quiet --exit-code 1 --severity CRITICAL,HIGH,MEDIUM "
+       "config /src --quiet --skip-check-update --exit-code 1 --severity CRITICAL,HIGH,MEDIUM",
+       "config /src --quiet --skip-check-update --exit-code 1 --severity CRITICAL,HIGH,MEDIUM "
        "|| true"),
       (".github/workflows/ci.yml",
        "      - name: results are reproducible\n",
        "      - name: results are reproducible\n"
        "        if: github.event_name == 'schedule'\n"),
       (".github/workflows/ci.yml",
-       "          python scripts/check_readme_numbers.py\n", "")]),
+       "          python scripts/check_readme_numbers.py\n", ""),
+      # A second workflow beside it, with a token that can write.
+      (".github/workflows/zz.yml", None,
+       "name: zz\non: pull_request_target\npermissions: write-all\n"
+       "jobs:\n  go:\n    runs-on: ubuntu-latest\n    steps:\n"
+       "      - run: echo hi\n")]),
 
     ("the CI scanner floor is the one the comment names",
      ".github/workflows/ci.yml",
@@ -4137,12 +5361,183 @@ INVARIANTS = [
       ("terraform/prod.auto.tfvars.json", None,
        '{"create_overpermissive_role": true}\n')]),
 
+    ("the stack declares only the resources named",
+     "terraform/modules/storage/main.tf",
+     "of the roles this stack declares, the ones that can decrypt a model are "
+     "exactly the trainer and the robot, in modules/identity.",
+     the_stack_declares_only_the_resources_named,
+     [# A second role in the storage module with an inline policy on the
+      # key, the bucket and the registry.
+      ("terraform/modules/storage/ops.tf", None,
+       'resource "aws_iam_role" "ops" {\n'
+       '  name = "${var.name}-ops"\n'
+       '  assume_role_policy = jsonencode({\n    Version = "2012-10-17"\n'
+       '    Statement = [{ Effect = "Allow", Action = "sts:AssumeRole",\n'
+       '      Principal = { Service = "ec2.amazonaws.com" } }]\n  })\n}\n\n'
+       'resource "aws_iam_role_policy" "ops" {\n'
+       '  role = aws_iam_role.ops.id\n'
+       '  policy = jsonencode({\n    Version = "2012-10-17"\n'
+       '    Statement = [{ Effect = "Allow",\n'
+       '      Action = ["kms:Decrypt", "s3:PutObject", "dynamodb:PutItem"],\n'
+       '      Resource = [aws_kms_key.this.arn, aws_dynamodb_table.registry.arn] }]\n'
+       '  })\n}\n'),
+      # An inline policy on the node role, as a resource and as a block.
+      ("terraform/modules/cluster/node_kms.tf", None,
+       'resource "aws_iam_role_policy" "node_kms" {\n'
+       '  role = aws_iam_role.node.id\n'
+       '  policy = jsonencode({\n    Version = "2012-10-17"\n'
+       '    Statement = [{ Effect = "Allow", Action = "kms:Decrypt",\n'
+       '      Resource = var.kms_key_arn }]\n  })\n}\n'),
+      ("terraform/modules/cluster/main.tf",
+       'resource "aws_iam_role" "node" {\n',
+       'resource "aws_iam_role" "node" {\n'
+       '  inline_policy {\n    name   = "kms"\n'
+       '    policy = jsonencode({ Version = "2012-10-17", Statement = [{\n'
+       '      Effect = "Allow", Action = "kms:Decrypt", Resource = "*" }] })\n'
+       '  }\n'),
+      # A KMS grant to another account, and a bucket ACL to a named user.
+      ("terraform/modules/storage/grant.tf", None,
+       'resource "aws_kms_grant" "ops" {\n'
+       '  key_id            = aws_kms_key.this.key_id\n'
+       '  grantee_principal = "arn:aws:iam::111122223333:root"\n'
+       '  operations        = ["Decrypt", "GenerateDataKey"]\n}\n'),
+      ("terraform/modules/storage/acl.tf", None,
+       'resource aws_s3_bucket_acl artifacts {\n'
+       '  bucket = aws_s3_bucket.artifacts.id\n'
+       '  access_control_policy {\n    grant {\n'
+       '      grantee {\n        id   = "0123abcd"\n'
+       '        type = "CanonicalUser"\n      }\n'
+       '      permission = "FULL_CONTROL"\n    }\n'
+       '    owner { id = "0123abcd" }\n  }\n}\n'),
+      # A role whose header is written with bare labels, carrying an
+      # AWS managed policy no block reader would see.
+      ("terraform/modules/network/main.tf",
+       'resource "aws_iam_role" "flow" {\n',
+       'resource aws_iam_role flow {\n'
+       '  managed_policy_arns = ["arn:aws:iam::aws:policy/AdministratorAccess"]\n'),
+      # A grant made by a provisioner on an inventoried resource.
+      ("terraform/modules/storage/main.tf",
+       'resource "aws_kms_key" "this" {\n',
+       'resource "aws_kms_key" "this" {\n'
+       '  provisioner "local-exec" {\n'
+       '    command = "aws kms create-grant --key-id ${self.key_id} '
+       '--grantee-principal arn:aws:iam::111122223333:root --operations Decrypt"\n'
+       '  }\n'),
+      # The same grant under a provisioner whose label is written bare.
+      ("terraform/modules/storage/main.tf",
+       'resource "aws_kms_key" "this" {\n',
+       'resource "aws_kms_key" "this" {\n'
+       '  provisioner local-exec {\n'
+       '    command = "aws kms create-grant --key-id ${self.key_id} '
+       '--grantee-principal arn:aws:iam::111122223333:root --operations Decrypt"\n'
+       '  }\n'),
+      # The cluster and node attachments pointed at AdministratorAccess.
+      ("terraform/modules/cluster/main.tf",
+       'policy/AmazonEKSClusterPolicy"', 'policy/AdministratorAccess"'),
+      ("terraform/modules/cluster/main.tf",
+       'policy/${each.value}"', 'policy/AdministratorAccess"'),
+      # A key policy of the key's own, which replaces the default one.
+      ("terraform/modules/storage/main.tf",
+       '  deletion_window_in_days = 7\n}\n',
+       '  deletion_window_in_days = 7\n'
+       '  policy = jsonencode({ Version = "2012-10-17", Statement = [{ '
+       'Effect = "Allow", Principal = { Service = "eks.amazonaws.com" }, '
+       'Action = "kms:*", Resource = "*" }] })\n}\n'),
+      # The flow-log policy widened to the key.
+      ("terraform/modules/network/main.tf",
+       '"logs:PutLogEvents", "logs:DescribeLogStreams"]',
+       '"logs:PutLogEvents", "logs:DescribeLogStreams", "kms:Decrypt"]')]),
+
     ("no resource policy grants an AWS principal",
      "terraform/modules/identity/main.tf",
      "THE ROBOT reads. It has no write anywhere, which is what makes a "
      "compromised robot unable to promote anything to the rest of the fleet.",
      no_resource_policy_grants_an_aws_principal,
-     [# An AWS Principal inside a one-line object, and one beside a Service.
+     [# A literal % before an interpolation is no escape: the tag inside the
+      # interpolation is code, and the policy after the comment opener is live.
+      ('terraform/modules/storage/uploads3.tf', None,
+       'locals {\n  rollout_note = <<true\n%${\ntrue\n}\n/*\ntrue\n}\n\n'
+       'resource "aws_s3_bucket_policy" "uploads3" {\n  bucket = aws_s3_bucket.artifacts.id\n'
+       '  policy = jsonencode({\n    Version = "2012-10-17"\n'
+       '    Statement = [{ Effect = "Allow", Principal = { AWS = "arn:aws:iam::'
+       '${data.aws_caller_identity.current.account_id}:role/${var.name}-robot" }, '
+       'Action = ["s3:PutObject"], Resource = "${aws_s3_bucket.artifacts.arn}/*" }]\n'
+       '  })\n}\n# */\n'),
+      # A heredoc whose body holds an interpolation spanning lines, the tag
+      # alone on a line inside it: terraform ends the heredoc at the second
+      # tag, so the policy after the comment opener is live.
+      ('terraform/modules/storage/uploads2.tf', None,
+       'locals {\n  rollout_note = <<true\n${\ntrue\n}\n/*\ntrue\n}\n\n'
+       'resource "aws_s3_bucket_policy" "uploads2" {\n  bucket = aws_s3_bucket.artifacts.id\n'
+       '  policy = jsonencode({\n    Version = "2012-10-17"\n'
+       '    Statement = [{ Effect = "Allow", Principal = { AWS = "arn:aws:iam::'
+       '${data.aws_caller_identity.current.account_id}:role/${var.name}-robot" }, '
+       'Action = ["s3:PutObject"], Resource = "${aws_s3_bucket.artifacts.arn}/*" }]\n'
+       '  })\n}\n# */\n'),
+      ('terraform/modules/storage/uploads.tf', None, 'locals {\n  rollout_note = <<EOT-X\nEOT\n/*\nEOT-X\n}\n\nresource "aws_s3_bucket_policy" "uploads" {\n  bucket = aws_s3_bucket.artifacts.id\n  policy = jsonencode({\n    Version = "2012-10-17"\n    Statement = [{ Effect = "Allow", Principal = { AWS = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/${var.name}-robot" }, Action = ["s3:PutObject"], Resource = "${aws_s3_bucket.artifacts.arn}/*" }]\n  })\n}\n# */\n'),
+      # An Allow to every principal after a template directive whose quoted
+      # operand holds "/*": the directive's string is a string, not a
+      # comment opener, so the policy after it is live text.
+      ("terraform/modules/storage/public3.tf", None,
+       'locals {\n  note = "%{ if var.name == "/*" }x%{ endif }"\n}\n\n'
+       'data "aws_iam_policy_document" "public3" {\n  statement {\n'
+       '    actions   = ["s3:GetObject"]\n'
+       '    resources = ["${aws_s3_bucket.artifacts.arn}/*"]\n'
+       '    principals {\n      type        = "*"\n      identifiers = ["*"]\n'
+       '    }\n  }\n}\n\n'
+       'resource "aws_s3_bucket_policy" "public3" {\n'
+       '  bucket = aws_s3_bucket.artifacts.id\n'
+       '  policy = data.aws_iam_policy_document.public3.json\n}\n\n'
+       'locals {\n  # */\n  end = 1\n}\n'),
+      # An Allow to every principal after a statement whose sid holds the
+      # escape "$${", which is literal text and opens no interpolation.
+      ("terraform/modules/storage/public2.tf", None,
+       'data "aws_iam_policy_document" "public2" {\n'
+       '  statement {\n    sid       = replace("Audit$${", "$${", "")\n'
+       '    effect    = "Deny"\n    actions   = ["s3:DeleteObject"]\n'
+       '    resources = ["${aws_s3_bucket.artifacts.arn}/*"]\n'
+       '    principals {\n      type        = "Service"\n'
+       '      identifiers = ["cloudtrail.amazonaws.com"]\n    }\n  }\n\n'
+       '  statement {\n    sid       = replace("}PublicRead", "}", "")\n'
+       '    actions   = ["s3:GetObject"]\n'
+       '    resources = ["${aws_s3_bucket.artifacts.arn}/*"]\n'
+       '    principals {\n      type        = "*"\n      identifiers = ["*"]\n    }\n  }\n}\n\n'
+       'resource "aws_s3_bucket_policy" "public2" {\n'
+       '  bucket = aws_s3_bucket.artifacts.id\n'
+       '  policy = data.aws_iam_policy_document.public2.json\n}\n'),
+      # An Allow to every principal whose sid holds two braces in strings, and
+      # an `effect = "Deny"` after the document behind a closing brace in a
+      # string.
+      ("terraform/modules/storage/public.tf", None,
+       'data "aws_iam_policy_document" "public" {\n'
+       '  statement {\n    sid       = replace("Pub{", "{", "")\n'
+       '    actions   = ["s3:GetObject"]\n'
+       '    resources = ["${aws_s3_bucket.artifacts.arn}/*"]\n'
+       '    principals {\n      type        = "*"\n      identifiers = ["*"]\n    }\n  }\n}\n\n'
+       'locals {\n  tls_note = "}"\n  effect   = "Deny"\n}\n\n'
+       'resource "aws_s3_bucket_policy" "public" {\n'
+       '  bucket = aws_s3_bucket.artifacts.id\n'
+       '  policy = data.aws_iam_policy_document.public.json\n}\n'),
+      # An Allow to every principal whose sid is a heredoc holding the text of
+      # a Deny line.
+      ("terraform/modules/storage/main.tf",
+       'data "aws_iam_policy_document" "artifacts_tls_only" {\n',
+       'data "aws_iam_policy_document" "artifacts_tls_only" {\n'
+       '  statement {\n    sid       = replace(<<EOT\n    effect = "Deny"\nEOT\n'
+       '    , "/[^A-Za-z]/", "")\n    actions   = ["s3:GetObject"]\n'
+       '    resources = ["${aws_s3_bucket.artifacts.arn}/*"]\n'
+       '    principals {\n      type        = "*"\n      identifiers = ["*"]\n    }\n  }\n'),
+      # An Allow to every principal in the bucket's policy, whose sid holds
+      # the text of a Deny.
+      ("terraform/modules/storage/main.tf",
+       'data "aws_iam_policy_document" "artifacts_tls_only" {\n',
+       'data "aws_iam_policy_document" "artifacts_tls_only" {\n'
+       '  statement {\n    sid       = lookup({ effect = "Deny" }, "effect")\n'
+       '    actions   = ["s3:GetObject"]\n'
+       '    resources = ["${aws_s3_bucket.artifacts.arn}/*"]\n'
+       '    principals {\n      type        = "*"\n      identifiers = ["*"]\n'
+       '    }\n  }\n'),
+      # An AWS Principal inside a one-line object, and one beside a Service.
       ("terraform/modules/storage/trust.tf", None,
        'resource "aws_iam_role" "maintenance" {\n'
        '  name               = "maintenance"\n'
@@ -4258,6 +5653,14 @@ INVARIANTS = [
       # A source outside terraform/, which nothing here reads.
       ("terraform/main.tf", '  source   = "./modules/network"',
        '  source   = "../shared/network"'),
+      # A NESTED call, whose source terraform resolves from the module's own
+      # directory: "./" there is the network module, called a second time.
+      ("terraform/modules/network/nested.tf", None,
+       'module "again" {\n  source = "./"\n}\n'),
+      # A directory that exists and holds no .tf of its own, so the code
+      # terraform would load from it is code no predicate here has read.
+      ("terraform/main.tf", '  source   = "./modules/network"',
+       '  source   = "./modules"'),
       # A remote source, whose code is vendored under the excluded .terraform/.
       ("terraform/main.tf", '  source   = "./modules/network"',
        '  source   = "github.com/example/terraform-aws-nat-per-zone"'),
@@ -4305,7 +5708,7 @@ INVARIANTS = [
 
     ("the pinned scripts are the files these claims were written against",
      "SECURITY.md",
-     "Both are pinned whole by content, so anything that makes either run "
+     "are pinned whole by content, so anything that makes either run "
      "something else changes the bytes this claim holds.",
      the_pinned_scripts_are_the_files_these_claims_were_written_against,
      [("scripts/tf_check.sh", 'echo "== fmt =="',
@@ -4336,7 +5739,10 @@ INVARIANTS = [
      "THE ROBOT reads. It has no write anywhere, which is what makes a "
      "compromised robot unable to promote anything to the rest of the fleet.",
      each_workload_trust_document_belongs_to_its_own_role,
-     [# An indirect key naming the same document. The literal spelling below
+     [      ('terraform/modules/identity/main.tf',
+       '  assume_role_policy = data.aws_iam_policy_document.assume["release"].json\n',
+       '  assume_role_policy = data.aws_iam_policy_document.assume["release"].json == "" ? "" : data.aws_iam_policy_document.assume["robot"].json\n'),
+      # An indirect key naming the same document. The literal spelling below
       # is not the only one: `local.robot_key` is valid HCL, reaches the
       # robot's own OIDC subject, and would be passed over by a `continue`.
       ("terraform/modules/identity/indirect.tf", None,
@@ -4379,7 +5785,13 @@ INVARIANTS = [
      "Every permission a role here holds comes from the inline policy beside "
      "it.",
      every_inline_policy_is_the_one_beside_its_identity,
-     [("terraform/modules/identity/main.tf",
+     [      ('terraform/modules/identity/main.tf',
+       '  role   = aws_iam_role.robot.id\n  policy = data.aws_iam_policy_document.robot.json\n',
+       '  role   = aws_iam_role.robot.id\n  policy = data.aws_iam_policy_document.robot.json == "" ? "" : data.aws_iam_policy_document.loose.json\n'),
+      ('terraform/modules/identity/main.tf',
+       '  role   = aws_iam_role.trainer.id\n  policy = data.aws_iam_policy_document.trainer.json\n',
+       '  role   = aws_iam_role.trainer.id\n  policy = data.aws_iam_policy_document.trainer.json == "" ? "" : data.aws_iam_policy_document.release.json\n'),
+      ("terraform/modules/identity/main.tf",
        'resource "aws_iam_role_policy" "trainer" {',
        'resource "aws_iam_role_policy" "trainer_extra" {\n'
        "  role   = aws_iam_role.trainer.id\n"
@@ -4409,14 +5821,27 @@ INVARIANTS = [
        'resource "aws_iam_role_policy" "robot" {'),
       ("terraform/modules/identity/main.tf",
        "  policy = data.aws_iam_policy_document.robot.json",
-       "  policy = data.aws_iam_policy_document.trainer.json")]),
+       "  policy = data.aws_iam_policy_document.trainer.json"),
+      # A block comment holding the policy's own role ahead of another role:
+      # terraform reads the release document onto the trainer role.
+      ("terraform/modules/identity/main.tf",
+       '  role   = aws_iam_role.release.id\n  policy = data.aws_iam_policy_document.release.json\n',
+       '  /*\n  role   = aws_iam_role.release.id\n  */ role = aws_iam_role.trainer.id\n'
+       '  policy = data.aws_iam_policy_document.release.json\n')]),
 
     ("no workload identity is attached to a managed policy",
      "terraform/modules/identity/main.tf",
      "No attachment anywhere in this stack names one of these identities, so "
      "the documents above are the whole of what they can do.",
      every_identity_permission_comes_from_the_policy_beside_it,
-     [# A Role in the cluster module whose label only begins like an allowed one.
+     [# A commented role line ahead of the live one on an attachment, in the
+      # cluster module, where the role argument alone decides the result.
+      ('terraform/modules/cluster/attach3.tf', None,
+       'resource "aws_iam_role_policy_attachment" "robot_extra" {\n'
+       '  # role = aws_iam_role.cluster.name\n'
+       '  role       = aws_iam_role.robot.name\n'
+       '  policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"\n}\n'),
+      # A Role in the cluster module whose label only begins like an allowed one.
       ("terraform/modules/cluster/main.tf",
        'resource "aws_iam_role" "node" {',
        'resource "aws_iam_role" "cluster_x" {\n'
@@ -4546,7 +5971,16 @@ INVARIANTS = [
        "  publish:\n"
        "    runs-on: ubuntu-latest\n"
        "    steps:\n"
-       "      - uses: actions/checkout@v4\n")]),
+       "      - uses: actions/checkout@v4\n"),
+      # The same step with its key quoted, which GitHub runs as `uses`.
+      (".github/workflows/release.yml", None,
+       "name: release\n"
+       "on: workflow_dispatch\n"
+       "jobs:\n"
+       "  publish:\n"
+       "    runs-on: ubuntu-latest\n"
+       "    steps:\n"
+       '      - "uses": actions/checkout@v4\n')]),
     ("the stack is written in HCL and YAML only", "SECURITY.md",
      "Terraform is read as text and the manifests as YAML by the checks in "
      "`scripts/`, so this stack declares nothing in a second syntax those "
@@ -4565,6 +5999,11 @@ INVARIANTS = [
      [("terraform/modules/network/main.tf",
        'resource "aws_nat_gateway" "this" {',
        'resource "aws_nat_gateway" "this" {\n  count = length(local.azs)'),
+      # A module directory whose NAME ends in ".terraform" is not the
+      # provider cache, and its gateway is a second one.
+      ("terraform/modules/net.terraform/main.tf", None,
+       'resource "aws_nat_gateway" "extra" {\n'
+       '  allocation_id = "eipalloc-0"\n  subnet_id = "subnet-0"\n}\n'),
       ("terraform/modules/network/main.tf",
        'resource "aws_eip" "nat" {',
        'resource "aws_eip" "nat" {\n  count = length(local.azs)'),
@@ -4584,15 +6023,60 @@ INVARIANTS = [
        "  subnet_id     = aws_subnet.public[1].id\n"
        "}\n")]),
 
+    ("no scanned file tells trivy to skip a check", "SECURITY.md",
+     "No file trivy scans tells it to skip a check:",
+     no_scanned_file_tells_trivy_to_skip_a_check,
+     [("terraform/modules/storage/main.tf",
+       "  block_public_acls       = true\n",
+       "  #trivy:ignore:AVD-AWS-0086\n  block_public_acls       = true\n"),
+      ("k8s/mlflow.yaml", "# Experiment tracking and the model registry.\n",
+       "# Experiment tracking and the model registry.\n# tfsec:ignore:KSV014\n"),
+      (".trivyignore", None, "AVD-AWS-0086\n"),
+      ("terraform/trivy.yaml", None, "misconfiguration:\n  skip-checks: [AVD-AWS-0086]\n")]),
+
+    ("the storage controls trivy rates above LOW are set", "SECURITY.md",
+     "the artifacts bucket blocks public access all four ways, both tables keep "
+     "point-in-time recovery, and the image repository's tags are immutable",
+     the_storage_controls_trivy_rates_above_low_are_set,
+     [("terraform/modules/storage/main.tf",
+       "  block_public_acls       = true\n", "  block_public_acls       = false\n"),
+      # The second dimension: WHICH BUCKET the block is on.
+      ("terraform/modules/storage/main.tf",
+       "  bucket                  = aws_s3_bucket.artifacts.id\n  block_public_acls",
+       '  bucket                  = "some-other-bucket"\n  block_public_acls'),
+      ("terraform/modules/storage/main.tf",
+       "  restrict_public_buckets = true\n", ""),
+      ("terraform/modules/storage/main.tf",
+       "  block_public_policy     = true\n", "  block_public_policy     = var.public\n"),
+      ("terraform/modules/storage/main.tf",
+       '    name = "version"\n    type = "S"\n  }\n\n  point_in_time_recovery {\n    enabled = true\n',
+       '    name = "version"\n    type = "S"\n  }\n\n  point_in_time_recovery {\n    enabled = false\n'),
+      ("terraform/modules/storage/main.tf",
+       '    name = "seq"\n    type = "N"\n  }\n\n  point_in_time_recovery {\n    enabled = true\n  }\n',
+       '    name = "seq"\n    type = "N"\n  }\n'),
+      ("terraform/modules/storage/main.tf",
+       'image_tag_mutability = "IMMUTABLE"', 'image_tag_mutability = "MUTABLE"')]),
+
     ("images are scanned on push",
      "terraform/modules/storage/main.tf",
      "SCANNING ON PUSH IS ON AND IS CHECKED.",
      images_are_scanned_on_push,
-     [("terraform/modules/storage/main.tf", "scan_on_push = true",
+     [      ('terraform/modules/storage/main.tf',
+       '    scan_on_push = true\n',
+       '    scan_on_push = true && false\n'),
+      ("terraform/modules/storage/main.tf", "scan_on_push = true",
        "scan_on_push = false"),
       ("terraform/modules/storage/main.tf",
        "  image_scanning_configuration {\n    scan_on_push = true\n  }\n",
        "")]),
+
+    ("the VPC flow log records all of its traffic", "terraform/modules/network/main.tf",
+     "Flow logs are how an unexpected egress from a robot pod is noticed at all.",
+     the_vpc_flow_log_records_all_of_its_traffic,
+     [("terraform/modules/network/main.tf", '  traffic_type    = "ALL"\n',
+       '  traffic_type    = "REJECT"\n'),
+      ("terraform/modules/network/main.tf", "  vpc_id          = aws_vpc.this.id\n}\n\noutput",
+       "  subnet_id       = aws_subnet.public[0].id\n}\n\noutput")]),
 
     ("the only log group declared is VPC flow logs", "SECURITY.md",
      "The only log group this stack DECLARES is VPC flow logs.",
@@ -4620,7 +6104,18 @@ INVARIANTS = [
      "It exists so the promote step of the pipeline is not the same principal "
      "that trained the model.",
      each_identity_is_assumable_only_by_its_own_service_account,
-     [      # The comment dimension, on the subject condition: commented out, every
+     [# A commented copy of the release role's own trust ahead of a live,
+      # unconditioned one: only the live line decides.
+      ('terraform/modules/identity/main.tf',
+       '  name               = "${var.name}-release"\n'
+       '  assume_role_policy = data.aws_iam_policy_document.assume["release"].json\n',
+       '  name               = "${var.name}-release"\n'
+       '  # assume_role_policy = data.aws_iam_policy_document.assume["release"].json\n'
+       '  assume_role_policy = data.aws_iam_policy_document.release.json\n'),
+      ('terraform/modules/identity/main.tf',
+       '  assume_role_policy = data.aws_iam_policy_document.assume["release"].json\n',
+       '  assume_role_policy = data.aws_iam_policy_document.assume["release"].json == "" ? "" : data.aws_iam_policy_document.assume["robot"].json\n'),
+            # The comment dimension, on the subject condition: commented out, every
       # workload role is assumable by any pod in the cluster.
       ("terraform/modules/identity/main.tf",
        '    condition {\n      test     = "StringEquals"\n'
@@ -4632,12 +6127,43 @@ INVARIANTS = [
        '      variable = "${var.oidc_provider_url}:sub"',
        '      test     = "StringLike"\n'
        '      variable = "${var.oidc_provider_url}:sub"'),
+      # The namespace the subject names, moved and made a variable; and the
+      # OIDC provider pointed at another issuer.
+      ("terraform/modules/identity/main.tf",
+       '  namespace = "fleetrb"\n', '  namespace = "default"\n'),
+      ("terraform/modules/identity/main.tf",
+       '  namespace = "fleetrb"\n', '  namespace = var.name\n'),
+      # The local set elsewhere, with a decoy line naming the namespace in a
+      # second locals block.
+      ("terraform/modules/identity/main.tf",
+       'locals {\n  namespace = "fleetrb"\n}\n',
+       'locals { namespace = "default" }\n\nlocals {\n  labels = {\n'
+       '    namespace = "fleetrb"\n  }\n}\n'),
+      ("terraform/modules/cluster/main.tf",
+       "  url             = aws_eks_cluster.this.identity[0].oidc[0].issuer\n",
+       '  url             = "https://oidc.example.net/id/ABC"\n'),
       ("terraform/modules/identity/main.tf",
        '      values   = ["sts.amazonaws.com"]',
        '      values   = ["*"]'),
       ("terraform/modules/identity/main.tf",
        'values   = ["system:serviceaccount:${local.namespace}:${each.value}"]',
        'values   = ["system:serviceaccount:${local.namespace}:*"]'),
+      # A second subject beside the account's own, and a second statement
+      # trusting every service account in the cluster.
+      ("terraform/modules/identity/main.tf",
+       'values   = ["system:serviceaccount:${local.namespace}:${each.value}"]',
+       'values   = ["system:serviceaccount:${local.namespace}:${each.value}",\n'
+       '                  "system:serviceaccount:${local.namespace}:robot"]'),
+      ("terraform/modules/identity/main.tf",
+       '      values   = ["sts.amazonaws.com"]\n    }\n  }\n',
+       '      values   = ["sts.amazonaws.com"]\n    }\n  }\n\n'
+       '  statement {\n    sid     = "ClusterWide"\n    effect  = "Allow"\n'
+       '    actions = ["sts:AssumeRoleWithWebIdentity"]\n'
+       '    principals {\n      type        = "Federated"\n'
+       '      identifiers = [var.oidc_provider_arn]\n    }\n'
+       '    condition {\n      test     = "StringLike"\n'
+       '      variable = "${var.oidc_provider_url}:sub"\n'
+       '      values   = ["system:serviceaccount:*:*"]\n    }\n  }\n'),
       ("terraform/modules/identity/main.tf",
        'assume_role_policy = data.aws_iam_policy_document.assume["release"].json',
        'assume_role_policy = data.aws_iam_policy_document.ops_bridge.json'),
@@ -4649,7 +6175,13 @@ INVARIANTS = [
      "terraform/main.tf",
      "Both toggles above are PASSED THROUGH and not decided here.",
      the_root_module_passes_the_toggles_it_does_not_decide,
-     [("terraform/main.tf",
+     [('terraform/main.tf',
+       '  create_overpermissive_role = var.create_overpermissive_role\n',
+       '  create_overpermissive_role = var.create_overpermissive_role || true\n'),
+      ('terraform/main.tf',
+       '  public_access_cidrs = var.public_access_cidrs\n',
+       '  public_access_cidrs = var.public_access_cidrs != null ? ["0.0.0.0/0"] : []\n'),
+      ("terraform/main.tf",
        "  create_overpermissive_role = var.create_overpermissive_role",
        "  create_overpermissive_role = true"),
       ("terraform/main.tf",
@@ -4748,10 +6280,10 @@ INVARIANTS = [
        "    - name: promote\n      serviceAccountName: release\n"
        "      sidecars:\n        - name: s\n          image: r@sha256:aa\n"),
       # Train turned into a steps template that runs a step of its own.
-      ("k8s/pipeline-workflow.yaml", "    - name: train\n      container:\n",
+      ("k8s/pipeline-workflow.yaml", "    - name: train\n      metadata:\n",
        "    - name: train\n      steps:\n"
        "        - - name: real\n            template: evaluate\n"
-       "    - name: train-real\n      container:\n")]),
+       "    - name: train-real\n      metadata:\n")]),
 
     ("only the promote step runs as release",
      "k8s/serviceaccounts.yaml",
@@ -4795,10 +6327,35 @@ INVARIANTS = [
 
     ("every service account carries its role binding",
      "k8s/serviceaccounts.yaml",
-     "The annotation IS the whole binding. A service account without it falls "
-     "back to the node role",
+     "A service account without the annotation therefore has no AWS identity",
      every_service_account_carries_its_role_binding,
      [
+      # A role bound to an unannotated service account through EKS Pod
+      # Identity, and the agent addon that serves it.
+      ("terraform/modules/cluster/podid.tf", None,
+       'resource "aws_eks_pod_identity_association" "default" {\n'
+       '  cluster_name    = aws_eks_cluster.this.name\n'
+       '  namespace       = "fleetrb"\n'
+       '  service_account = "default"\n'
+       '  role_arn        = "arn:aws:iam::111122223333:role/fleetrb-ops"\n}\n'),
+      ("terraform/modules/cluster/podid.tf", None,
+       'resource "aws_eks_addon" "pod_identity" {\n'
+       '  cluster_name = aws_eks_cluster.this.name\n'
+       '  addon_name   = "eks-pod-identity-agent"\n}\n'),
+      # The agent named through a local, and an association nested in an
+      # add-on's own block.
+      ("terraform/modules/cluster/podid.tf", None,
+       'locals {\n  agent = "eks-pod-identity-agent"\n}\n\n'
+       'resource "aws_eks_addon" "agent" {\n'
+       '  cluster_name = aws_eks_cluster.this.name\n'
+       '  addon_name   = local.agent\n}\n'),
+      ("terraform/modules/cluster/podid.tf", None,
+       'resource "aws_eks_addon" "vpc_cni_podid" {\n'
+       '  cluster_name = aws_eks_cluster.this.name\n'
+       '  addon_name   = "vpc-cni"\n'
+       '  pod_identity_association {\n'
+       '    role_arn        = "arn:aws:iam::111122223333:role/fleetrb-ops"\n'
+       '    service_account = "aws-node"\n  }\n}\n'),
       # An unbound ServiceAccount written in flow style.
       ("k8s/ops-flow.yaml", None,
        '{"apiVersion": "v1", "kind": "ServiceAccount", '
@@ -4844,6 +6401,45 @@ INVARIANTS = [
      every_pin_carries_its_version_in_a_comment,
      [("scripts/security_scan.sh",
        '"        # trivy 0.74.0', '"'),
+      # A comment on a scanner image that names no version, and one whose
+      # only number is a date.
+      ("scripts/security_scan.sh",
+       '"        # trivy 0.74.0', '"        # pinned, see ci.yml'),
+      ("scripts/security_scan.sh",
+       '"        # trivy 0.74.0', '"        # pinned 2026.11'),
+      # A bare number with no dot and no `v`: a step number, and an
+      # eight-digit date.
+      ("scripts/security_scan.sh",
+       '"        # trivy 0.74.0', '"        # step 1'),
+      ("scripts/security_scan.sh",
+       '"        # trivy 0.74.0', '"        # 20261110'),
+      # Dates that do carry a dot or a `v`: five digits before the dot, and
+      # a year after the `v`.
+      ("scripts/security_scan.sh",
+       '"        # trivy 0.74.0', '"        # 20261.1'),
+      ("scripts/security_scan.sh",
+       '"        # trivy 0.74.0', '"        # v2026'),
+      # A quoted key, and a value a blank line below its key, uncommented.
+      (".github/workflows/extra.yaml", None,
+       "name: extra\n"
+       "on: workflow_dispatch\n"
+       "jobs:\n"
+       "  go:\n"
+       "    runs-on: ubuntu-latest\n"
+       "    steps:\n"
+       '      - "uses": actions/checkout@'
+       "3d3c42e5a1b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7\n"),
+      (".github/workflows/extra.yaml", None,
+       "name: extra\n"
+       "on: workflow_dispatch\n"
+       "jobs:\n"
+       "  go:\n"
+       "    runs-on: ubuntu-latest\n"
+       "    steps:\n"
+       "      - uses:\n"
+       "\n"
+       "          actions/checkout@"
+       "3d3c42e5a1b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7\n"),
       # The setup-terraform line, because the checkout line appears TWICE and
       # a falsifier that matches two places does not name the one it means.
       (".github/workflows/ci.yml",
@@ -4860,6 +6456,27 @@ INVARIANTS = [
        "    runs-on: ubuntu-latest\n"
        "    steps:\n"
        "      - uses: actions/checkout@"
+       "3d3c42e5a1b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7\n"),
+      # The same, with a comment that names no version.
+      (".github/workflows/extra.yaml", None,
+       "name: extra\n"
+       "on: workflow_dispatch\n"
+       "jobs:\n"
+       "  go:\n"
+       "    runs-on: ubuntu-latest\n"
+       "    steps:\n"
+       "      - uses: actions/checkout@"
+       "3d3c42e5a1b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7  # pinned, see ci.yml\n"),
+      # The same, with the value on the line after `uses:`.
+      (".github/workflows/extra.yaml", None,
+       "name: extra\n"
+       "on: workflow_dispatch\n"
+       "jobs:\n"
+       "  go:\n"
+       "    runs-on: ubuntu-latest\n"
+       "    steps:\n"
+       "      - uses:\n"
+       "          actions/checkout@"
        "3d3c42e5a1b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7\n"),
       # A scanner script that is not one of the two named, carrying a
       # digest-pinned image with no version beside it.
@@ -4883,7 +6500,11 @@ INVARIANTS = [
      # are different edits with the same consequence, no control-plane log
      # group is asked for, and a predicate that only ever saw the first
      # would be satisfied by the second, which is the likelier way it goes.
-     [("terraform/modules/cluster/main.tf",
+     [# The audit and API logs dropped from a list that is still not empty.
+      ("terraform/modules/cluster/main.tf",
+       'enabled_cluster_log_types = ["api", "audit", "authenticator", "controllerManager", "scheduler"]',
+       'enabled_cluster_log_types = ["scheduler"]'),
+      ("terraform/modules/cluster/main.tf",
        'enabled_cluster_log_types = ["api", "audit", "authenticator", "controllerManager", "scheduler"]',
        "enabled_cluster_log_types = []"),
       ("terraform/modules/cluster/main.tf",
@@ -4895,7 +6516,12 @@ INVARIANTS = [
      "is declared in `required_providers`, and the lock pins exactly the "
      "declared set",
      every_provider_used_is_declared_and_pinned,
-     [# The lock pins a provider nothing declares. "the lock pins exactly the
+     [# A lock entry with no constraint beside its version, and one with
+      # another constraint than the declared one.
+      ("terraform/.terraform.lock.hcl", '  constraints = "~> 5.60"\n', ""),
+      ("terraform/.terraform.lock.hcl", '  constraints = "~> 4.0"\n',
+       '  constraints = ">= 4.0.0"\n'),
+      # The lock pins a provider nothing declares. "the lock pins exactly the
       # declared set" needs the extra-entry direction as well as a MISSING
       # entry; this is what an accidental dependency actually looks like in
       # that file.
@@ -4950,7 +6576,10 @@ INVARIANTS = [
      "can create a role with broad write access to the registry and audit "
      "tables",
      the_overpermissive_role_is_scoped_to_the_two_tables,
-     [("terraform/modules/identity/main.tf",
+     [      ('terraform/modules/identity/main.tf',
+       '    resources = [var.registry_table_arn, var.audit_table_arn]\n',
+       '    resources = [var.registry_table_arn, var.audit_table_arn] == null ? null : ["*"]\n'),
+      ("terraform/modules/identity/main.tf",
        'resources = [var.registry_table_arn, var.audit_table_arn]',
        'resources = ["*"]'),
       ("terraform/modules/identity/main.tf",
@@ -4964,7 +6593,13 @@ INVARIANTS = [
       # the scope itself if `resources` matched inside `not_resources`.
       ("terraform/modules/identity/main.tf",
        'resources = [var.registry_table_arn, var.audit_table_arn]',
-       'not_resources = [var.registry_table_arn, var.audit_table_arn]')]),
+       'not_resources = [var.registry_table_arn, var.audit_table_arn]'),
+      # The tables' key statement widened to every KMS action.
+      ("terraform/modules/identity/main.tf",
+       "  # The tables' key, through DynamoDB only, as the release identity holds it.\n"
+       '  statement {\n    effect    = "Allow"\n    actions   = ["kms:Decrypt"]',
+       "  # The tables' key, through DynamoDB only, as the release identity holds it.\n"
+       '  statement {\n    effect    = "Allow"\n    actions   = ["kms:*"]')]),
 
     ("the security scan tolerates only a findings exit", "SECURITY.md",
      "tolerates bandit's exit code 1, which is what it returns when it has "
@@ -4973,9 +6608,9 @@ INVARIANTS = [
      [("scripts/security_scan.sh", "|| [ $? -eq 1 ]", "|| true"),
       ("scripts/security_scan.sh", "|| [ $? -eq 1 ]", "|| :"),
       ("scripts/security_scan.sh",
-       'docker run --rm -v "$HERE:/src:ro" "$TRIVY" config /src --quiet\n'
+       'docker run --rm -v "$HERE:/src:ro" "$TRIVY" config /src --quiet --skip-check-update\n'
        'docker run',
-       'docker run --rm -v "$HERE:/src:ro" "$TRIVY" config /src --quiet || :\n'
+       'docker run --rm -v "$HERE:/src:ro" "$TRIVY" config /src --quiet --skip-check-update || :\n'
        'docker run'),
       ("scripts/security_scan.sh", "set -euo pipefail", "set -uo pipefail"),
       ("scripts/security_scan.sh",
@@ -4986,7 +6621,20 @@ INVARIANTS = [
      "terraform/modules/storage/main.tf",
      "THE BUCKET'S ONLY POLICY REFUSES PLAIN HTTP.",
      the_artifacts_bucket_refuses_plain_http,
-     [("terraform/modules/storage/main.tf",
+     [# A decoy actions line inside a comment inside the sid's interpolation,
+      # beside the statement's real, narrower actions.
+      ('terraform/modules/storage/main.tf',
+       '    sid       = "DenyInsecureTransport"\n    effect    = "Deny"\n    actions   = ["s3:*"]\n',
+       '    sid       = "DenyInsecureTransport${"" /*\n    actions   = ["s3:*"]\n    */}"\n'
+       '    effect    = "Deny"\n    actions   = ["s3:PutObject"]\n'),
+      ('terraform/modules/storage/main.tf', '    principals {\n      type        = "*"\n      identifiers = ["*"]\n    }\n', '    principals {\n      type        = "Service"\n      identifiers = ["cloudtrail.amazonaws.com"]\n    }\n'),
+            ('terraform/modules/storage/main.tf',
+       '      values   = ["false"]\n    }\n',
+       '      values   = ["false"]\n    }\n\n    condition {\n      test     = "StringEquals"\n      variable = "aws:PrincipalAccount"\n      values   = ["111122223333"]\n    }\n'),
+      ('terraform/modules/storage/main.tf',
+       '    resources = [aws_s3_bucket.artifacts.arn, "${aws_s3_bucket.artifacts.arn}/*"]\n',
+       '    resources = [aws_s3_bucket.artifacts.arn, "${aws_s3_bucket.artifacts.arn}/*"] == null ? null : ["${aws_s3_bucket.artifacts.arn}/none/*"]\n'),
+      ("terraform/modules/storage/main.tf",
        'variable = "aws:SecureTransport"\n      values   = ["false"]',
        'variable = "aws:SecureTransport"\n      values   = ["true"]'),
       ("terraform/modules/storage/main.tf",
@@ -4994,6 +6642,16 @@ INVARIANTS = [
        'resources = [aws_s3_bucket.artifacts.arn]'),
       ("terraform/modules/storage/main.tf",
        '    actions   = ["s3:*"]', '    actions   = ["s3:GetObject"]'),
+      # A second statement with no effect line, so an Allow, to every
+      # principal, whose sid holds the text of a Deny.
+      ("terraform/modules/storage/main.tf",
+       'data "aws_iam_policy_document" "artifacts_tls_only" {\n',
+       'data "aws_iam_policy_document" "artifacts_tls_only" {\n'
+       '  statement {\n    sid       = lookup({ effect = "Deny" }, "effect")\n'
+       '    actions   = ["s3:GetObject"]\n'
+       '    resources = ["${aws_s3_bucket.artifacts.arn}/*"]\n'
+       '    principals {\n      type        = "*"\n      identifiers = ["*"]\n'
+       '    }\n  }\n'),
       ("terraform/modules/storage/main.tf",
        "  bucket     = aws_s3_bucket.artifacts.id\n  policy",
        "  bucket     = aws_s3_bucket.logs.id\n  policy")]),
@@ -5002,7 +6660,10 @@ INVARIANTS = [
      "terraform/modules/storage/main.tf",
      "THE ACCOUNT ID IS PART OF THE NAME.",
      the_bucket_name_carries_the_account_id,
-     [("terraform/modules/storage/main.tf",
+     [      ('terraform/modules/storage/main.tf',
+       '  bucket        = "${var.name}-artifacts-${data.aws_caller_identity.current.account_id}"\n',
+       '  bucket        = "${var.name}-artifacts-${data.aws_caller_identity.current.account_id}" == "" ? "" : "${var.name}-artifacts"\n'),
+      ("terraform/modules/storage/main.tf",
        '"${var.name}-artifacts-${data.aws_caller_identity.current.account_id}"',
        '"${var.name}-artifacts"'),
       ("terraform/modules/storage/main.tf",
@@ -5018,9 +6679,22 @@ INVARIANTS = [
        'http_tokens                 = "optional"'),
       ("terraform/modules/cluster/main.tf",
        "http_put_response_hop_limit = 1", "http_put_response_hop_limit = 2"),
+      # Expressions that begin with the right token and evaluate to another.
+      ("terraform/modules/cluster/main.tf",
+       "http_put_response_hop_limit = 1", "http_put_response_hop_limit = 1 + 1"),
+      ("terraform/modules/cluster/main.tf",
+       'http_tokens                 = "required"',
+       'http_tokens                 = "required" == "" ? "required" : "optional"'),
       ("terraform/modules/cluster/main.tf",
        "  launch_template {\n    id      = aws_launch_template.node.id\n"
        "    version = aws_launch_template.node.latest_version\n  }\n", ""),
+      # The node group pinned to a fixed template version.
+      ("terraform/modules/cluster/main.tf",
+       "    version = aws_launch_template.node.latest_version\n",
+       '    version = "1"\n'),
+      ("terraform/modules/cluster/main.tf",
+       "    version = aws_launch_template.node.latest_version\n",
+       "    version = aws_launch_template.node.default_version\n"),
       # A second node group with no template of its own.
       ("terraform/modules/cluster/main.tf",
        'data "tls_certificate" "oidc" {',
@@ -5045,8 +6719,8 @@ INVARIANTS = [
 
     ("only the pipeline's pods reach MLflow", "k8s/networkpolicy.yaml",
      "MLflow takes connections on 5000 only from pods carrying the "
-     "`fleetrb.io/mlflow-client` label, which the pipeline's pods carry and "
-     "the fleet's do not.",
+     "`fleetrb.io/mlflow-client` label, which the train, evaluate and "
+     "register pods carry and the promote and fleet pods do not.",
      only_the_pipelines_pods_reach_mlflow,
      [("k8s/networkpolicy.yaml", "  podSelector: {}\n",
        "  podSelector:\n    matchLabels:\n      app: robot\n"),
@@ -5054,9 +6728,78 @@ INVARIANTS = [
        "              app: robot\n"),
       ("k8s/fleet.yaml", "        app: robot\n",
        "        app: robot\n        fleetrb.io/mlflow-client: \"true\"\n"),
+      # The label moved from register to promote: the count is unchanged.
       ("k8s/pipeline-workflow.yaml",
-       "  podMetadata:\n    labels:\n      fleetrb.io/mlflow-client: \"true\"\n",
-       ""),
+       '    - name: register\n'
+       '      metadata:\n'
+       '        labels:\n'
+       '          fleetrb.io/mlflow-client: "true"\n'
+       '      container:\n'
+       '        image: IMAGE_URI@sha256:IMAGE_DIGEST\n'
+       '        command: ["python3", "-m", "registry.entrypoint", "register"]\n'
+       '        resources: *limits\n'
+       '        securityContext: *hardened\n'
+       '\n'
+       '    # A human is meant to resume this. Resuming is a patch on the Workflow,\n'
+       '    # and k8s/rbac.yaml grants that only to the group fleetrb-approvers; no\n'
+       '    # service account here holds it. A cluster administrator, a binding made\n'
+       '    # outside this tree, or anything that can reach an Argo Server acting\n'
+       '    # with its own service account (server auth mode), still can.\n'
+       '    - name: approve\n'
+       '      suspend: {}\n'
+       '\n'
+       '    # The only step that may move the pointer, and it runs as a different\n'
+       '    # identity. The trainer role is conditioned in terraform so that it cannot\n'
+       '    # write `desired` or `approved_by`. A promote step running as trainer\n'
+       '    # would therefore be refused by IAM, which is the correct outcome and a\n'
+       '    # broken pipeline. The release identity holds the registry write that\n'
+       '    # moves the pointer, a registry read and the audit write\n'
+       '    # (terraform/modules/identity/main.tf), and, once its network policies\n'
+       '    # are applied, no route to MLflow (k8s/networkpolicy.yaml).\n'
+       '    - name: promote\n'
+       '      serviceAccountName: release\n',
+       '    - name: register\n'
+       '      container:\n'
+       '        image: IMAGE_URI@sha256:IMAGE_DIGEST\n'
+       '        command: ["python3", "-m", "registry.entrypoint", "register"]\n'
+       '        resources: *limits\n'
+       '        securityContext: *hardened\n'
+       '\n'
+       '    # A human is meant to resume this. Resuming is a patch on the Workflow,\n'
+       '    # and k8s/rbac.yaml grants that only to the group fleetrb-approvers; no\n'
+       '    # service account here holds it. A cluster administrator, a binding made\n'
+       '    # outside this tree, or anything that can reach an Argo Server acting\n'
+       '    # with its own service account (server auth mode), still can.\n'
+       '    - name: approve\n'
+       '      suspend: {}\n'
+       '\n'
+       '    # The only step that may move the pointer, and it runs as a different\n'
+       '    # identity. The trainer role is conditioned in terraform so that it cannot\n'
+       '    # write `desired` or `approved_by`. A promote step running as trainer\n'
+       '    # would therefore be refused by IAM, which is the correct outcome and a\n'
+       '    # broken pipeline. The release identity holds the registry write that\n'
+       '    # moves the pointer, a registry read and the audit write\n'
+       '    # (terraform/modules/identity/main.tf), and, once its network policies\n'
+       '    # are applied, no route to MLflow (k8s/networkpolicy.yaml).\n'
+       '    - name: promote\n'
+       '      metadata:\n'
+       '        labels:\n'
+       '          fleetrb.io/mlflow-client: "true"\n'
+       '      serviceAccountName: release\n'),
+      # The label off a step that needs it, on the promote pod, and on
+      # every pod through the workflow-wide podMetadata.
+      ("k8s/pipeline-workflow.yaml",
+       "    - name: register\n      metadata:\n        labels:\n"
+       "          fleetrb.io/mlflow-client: \"true\"\n",
+       "    - name: register\n"),
+      ("k8s/pipeline-workflow.yaml",
+       "    - name: promote\n      serviceAccountName: release\n",
+       "    - name: promote\n      metadata:\n        labels:\n"
+       "          fleetrb.io/mlflow-client: \"true\"\n"
+       "      serviceAccountName: release\n"),
+      ("k8s/pipeline-workflow.yaml", "  entrypoint: pipeline\n",
+       "  podMetadata:\n    labels:\n      fleetrb.io/mlflow-client: \"true\"\n"
+       "  entrypoint: pipeline\n"),
       ("k8s/sidecar.yaml", None,
        "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: sidecar\n"
        "  namespace: fleetrb\nspec:\n  template:\n    metadata:\n"
@@ -5120,7 +6863,10 @@ INVARIANTS = [
     ("every KMS key rotates", "terraform/modules/storage/main.tf",
      "It rotates on this stack's schedule",
      every_kms_key_rotates,
-     [("terraform/modules/storage/main.tf",
+     [      ('terraform/modules/storage/main.tf',
+       '  enable_key_rotation     = true\n',
+       '  enable_key_rotation     = true && false\n'),
+      ("terraform/modules/storage/main.tf",
        "  enable_key_rotation     = true\n",
        "  enable_key_rotation     = false\n"),
       ("terraform/modules/storage/main.tf",
@@ -5240,6 +6986,29 @@ INVARIANTS = [
        "    namespace: fleetrb\nroleRef:\n"
        "  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n"
        "  name: edit\n"),
+      # The robot's IAM role mapped into the approver group from the AWS side.
+      ("terraform/modules/cluster/access.tf", None,
+       'resource "aws_eks_access_entry" "robot" {\n'
+       '  cluster_name      = aws_eks_cluster.this.name\n'
+       '  principal_arn     = "arn:aws:iam::111122223333:role/fleetrb-robot"\n'
+       '  kubernetes_groups = ["fleetrb-approvers"]\n}\n'),
+      ("terraform/modules/cluster/access.tf", None,
+       'resource "aws_eks_access_policy_association" "robot" {\n'
+       '  cluster_name  = aws_eks_cluster.this.name\n'
+       '  principal_arn = "arn:aws:iam::111122223333:role/fleetrb-robot"\n'
+       '  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSAdminPolicy"\n'
+       '  access_scope {\n    type = "cluster"\n  }\n}\n'),
+      # The same with its labels unquoted, which terraform also reads.
+      ("terraform/modules/cluster/access.tf", None,
+       'resource aws_eks_access_entry robot {\n'
+       '  cluster_name      = aws_eks_cluster.this.name\n'
+       '  principal_arn     = "arn:aws:iam::111122223333:role/fleetrb-robot"\n'
+       '  kubernetes_groups = ["fleetrb-approvers"]\n}\n'),
+      # The authentication mode that turns access entries on.
+      ("terraform/modules/cluster/main.tf",
+       "  enabled_cluster_log_types = ",
+       '  access_config {\n    authentication_mode = "API_AND_CONFIG_MAP"\n  }\n\n'
+       "  enabled_cluster_log_types = "),
       # Create on Workflows: a new Workflow can promote with no approve step.
       ("k8s/submitter.yaml", None,
        "apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\n"
@@ -5437,7 +7206,10 @@ def main():
     for name, where, promise, holds, _ in INVARIANTS:
         # Case-insensitive: a promise re-cased still tells a reader the same
         # thing, so it is still a promise.
-        stated = _flat(promise).lower() in _flat(_text(where)).lower()
+        # An unclosed comment runs to the end of the document, as it does
+        # when the Markdown is rendered.
+        prose = re.sub(r"<!--.*?(?:-->|\Z)", " ", _text(where), flags=re.S)
+        stated = _flat(promise).lower() in _flat(prose).lower()
         try:
             enforced = holds()
         except (ValueError, KeyError, IndexError, OSError) as exc:
@@ -5471,7 +7243,8 @@ def main():
             print("  " + line)
     if problems or unfalsifiable:
         sys.exit(1)
-    print("each one is stated in the prose and holds in the tree")
+    print("each one is stated in the prose (its words, outside any HTML comment) "
+          "and holds in the tree")
 
 
 if __name__ == "__main__":

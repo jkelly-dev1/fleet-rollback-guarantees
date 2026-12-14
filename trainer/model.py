@@ -3,7 +3,7 @@
 Why not a real detector. The platform is the subject of this repository. A
 convolutional detector would add a dependency, a GPU, an hour per iteration and
 a source of nondeterminism, and it would not move a single one of M1 through
-M5. What is needed is a model with real weights, real training, real
+M7. What is needed is a model with real weights, real training, real
 seed-dependence and a real reproducibility question, and this is the smallest
 thing that has all four.
 
@@ -77,9 +77,11 @@ def train(rows, config):
     return weights
 
 
-# How far "bit-identical" can see. Two models whose weights differ by less
-# than this hash equal and are published as identical, so the number is part
-# of what M4's headline word MEANS. It is named here, published in results/,
+# How far "bit-identical" can see. Two models whose weights round to the same
+# values at this many places hash equal and are published as identical, so the
+# number is part of what M4's headline word MEANS. Rounding is not a
+# tolerance: values much closer than this can straddle a rounding boundary and
+# hash differently. It is named here, published in results/,
 # stated in the README and pinned by a test, and is not a literal inside a
 # comprehension.
 SERIALIZE_PLACES = 12

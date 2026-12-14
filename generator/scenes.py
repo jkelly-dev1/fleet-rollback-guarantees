@@ -6,7 +6,7 @@ generates its rows from a SQL sequence. The generator places the objects, so
 the ground truth is known by construction rather than by annotation.
 
 Four features and three classes, with the person and forklift distributions
-overlapping on two of the four. A separable problem would make every model
+overlapping on all four, most on motion and least on width. A separable problem would make every model
 perfect and every measurement in this repository trivial.
 """
 import hashlib
@@ -18,8 +18,8 @@ CLASS_NAMES = ("person", "pallet", "forklift")
 N_FEATURES = 4
 
 # (height, width, aspect, motion) as (mean, stdev) per class. Person and
-# forklift overlap on motion and on width, and that overlap is what makes
-# the task a real one.
+# forklift overlap on every feature, most on motion and least on width, and
+# that overlap is what makes the task a real one.
 PROFILES = {
     PERSON:   ((1.72, 0.30), (0.62, 0.20), (3.10, 1.05), (0.90, 0.50)),
     PALLET:   ((0.38, 0.16), (1.10, 0.22), (0.40, 0.22), (0.05, 0.06)),
@@ -74,9 +74,7 @@ def drifted_mix(person_drift, t):
     by whatever is left, keeping their ratio to each other and the total at
     1.0 to within floating-point error, which is NOT the exactness the
     import-time check above enforces for the STATIC mix, and the difference is
-    not academic. Measured over the four non-zero swept drifts at the episode
-    length the fleet replays, 1582 of 4000 mixes sum to something other than
-    exactly 1.0, the smallest being 0.99999999999999977796. That is below the
+    not academic. A drifted mix can sum to slightly less than 1.0, below the
     largest value `random.random()` can return, so a draw can fall past every
     class, with probability about 2**-53 per draw; `_pick_class` gives such a
     draw to the last class, since the shortfall is rounding and not a mix that

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Re-derive every figure in README.md from results/ and diff them.
+"""Re-derive README.md's figures from results/ and diff them.
 
 It covers sentences, not only table rows. A percentage inside a paragraph does
 not look like a figure to a reader or to whoever writes a deriver, so it is
@@ -12,7 +12,14 @@ An anchor a reader could not point at is not an anchor, and a count of
 figures checked measures nothing unless each one can fail.
 
 It prints how many figures it checked, so a version that stopped
-deriving half of them is visible instead of clean.
+deriving half of them is visible instead of clean. `--emit` prints every
+derived figure, one per line, so a README number on none of those lines can
+be found.
+
+It does not derive every number on the page. A number in a paragraph beside
+an anchored one, a timing, a version pin or a constant quoted from the code
+can change with this check still passing; `--emit` is the list of what it
+does derive.
 """
 import json
 import pathlib
@@ -21,9 +28,9 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"
-# The CLAIMS tables live in CLAIMS.md, NOT THE README. A figure is published
-# wherever it is published; the deriver reads both documents and does not care
-# which file a sentence is in.
+# The CLAIMS tables live in CLAIMS.md, NOT THE README. The deriver reads both
+# documents and holds each figure to the one that publishes it (CLAIMS_FIGURES
+# names the figures CLAIMS.md publishes).
 CLAIMS = ROOT / "CLAIMS.md"
 
 
@@ -220,6 +227,54 @@ def load(name):
     return json.loads((ROOT / "results" / name).read_text())
 
 
+def claim_counts(text=None):
+    """Rows in CLAIMS.md (or `text`): the total, then each of its three
+    tables. Lines end at "\n" only, as Markdown ends them."""
+    if text is None:
+        text = CLAIMS.read_text() if CLAIMS.exists() else ""
+    heads = ["## Claims backed by tests",
+             "## Claims that needed a state where they had content",
+             "## Claims the measurement layer makes about itself"]
+    bounds = [text.find(h) for h in heads]
+    if -1 in bounds:
+        return ["missing"] * 4
+
+    def rows(t):
+        """Rows inside a table: after a separator line, up to a blank line."""
+        n, in_table = 0, False
+        for l in t.split("\n"):
+            if l.startswith("| ---"):
+                in_table = True
+            elif not l.strip(" \t"):
+                in_table = False
+            elif in_table and l.startswith("|") and "test_" in l:
+                n += 1
+        return n
+    spans = zip(bounds, bounds[1:] + [len(text)])
+    return [rows(text)] + [rows(text[a:b]) for a, b in spans]
+
+
+def sweep_entries():
+    """How many edits scripts/mutation_suite.py defines."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "mutation_suite", ROOT / "scripts" / "mutation_suite.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return len(mod.MUTATIONS)
+
+
+def abstain_entries():
+    """How many edits scripts/mutation_suite.py proves with the abstain-path test."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "mutation_suite", ROOT / "scripts" / "mutation_suite.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return sum(m["test"].endswith(
+        "::test_evaluate_aggregates_abstentions_and_never_scores_one_as_correct") for m in mod.MUTATIONS)
+
+
 def figures():
     m1 = load("m1_rollback.json")
     m2 = load("m2_monitoring.json")
@@ -227,6 +282,7 @@ def figures():
     m4 = load("m4_reproducibility.json")
     m5 = load("m5_governance.json")
     m6 = load("m6_canary.json")
+    m7 = load("m7_regions.json")
     w = m1["window_clock_frames"]
     by = {(r["corrupt_fraction"], r["n_robots"]): r for r in m2["rows"]}
     sweep = {r["n_robots"]: r for r in m1["fleet_size_sweep"]}
@@ -364,6 +420,13 @@ def figures():
              for f in sorted({r["corrupt_fraction"] for r in grid})]),
          r"\| Severity \| 2 \| 4 \| 8 \| 16 \|"
          r" \| --- \| --- \| --- \| --- \| --- \| \| {} \|"),
+        ("M1 first-sweep rows where reversion is larger",
+         "%s rows of %s" % (word(len(yields)).lower(), word(len(m1["fleet_size_sweep"])).lower()),
+         r"sweep it is larger in {}\. THE SECOND SWEEP"),
+        ("M1 second-sweep rows where reversion is larger",
+         "%s of %s" % (word(sum(1 for v in second.values() if not v)).lower(),
+                       word(len(second)).lower()),
+         r"SHIPS DISAGREES, larger in {}, and"),
         ("M1 cells where detection dominates",
          str(sum(1 for r in grid if r["detect_dominates"] is True)),
          r"Detection dominates in {} of the 12 cells"),
@@ -502,11 +565,11 @@ def figures():
         ("M3 covered fields the gate does not require",
          word(len(m3["covered_by_the_hash"]) - len(m3["links"])).lower(),
          r"{} of them with nothing to disagree"),
-        ("M3 survivors of the middle attacker", " and ".join(
+        ("M3 edits the middle attacker is still caught on", " and ".join(
             "`%s`" % link for link in sorted(
                 r["link"] for r in m3["tamper"]
                 if r["attacker"] == "recompute" and r["detected_by_self_check"])),
-         r"THE TWO THAT SURVIVE THE MIDDLE ATTACKER are {}\."),
+         r"THE TWO EDITS THE MIDDLE ATTACKER IS STILL CAUGHT ON are {}\."),
         ("M3 the edit a thorough attacker cannot hide", "`%s`" % sorted(
             r["link"] for r in m3["tamper"]
             if r["attacker"] == "thorough" and r["detected_by_self_check"])[0],
@@ -538,7 +601,7 @@ def figures():
          m3["summary"]["record_and_world_attacker_caught"],
          r"is now there, is caught {} times"),
         ("M3 drift false alarms", m3["summary"]["drift_false_alarms"],
-         r"come back clean {} times"),
+         r"are reported as drift {} times"),
         ("M3 drift with full retention",
          m3["summary"]["drift_caught_full_retention"],
          r"all retained, {} breaks are caught"),
@@ -607,7 +670,7 @@ def figures():
          else "CONFIRMED",
          r"\| Bit-identical rebuild fails \| {} \|"),
         ("P6 verdict",
-         "CONFIRMED" if light[smallest]["rate"] < 1.0 else "REFUTED",
+         "CONFIRMED" if p6_holds(light) else "REFUTED",
          r"Small fleets detect unreliably \| {} \|"),
         ("P1 paragraph, detect frames", str(w["detect"]),
          r"Detect was {} frames and converge"),
@@ -697,16 +760,269 @@ def figures():
                   yes(pa["truncation_evident"]),
                   pa.get("audit_entries", "")]),
              r"\| " + re.escape(pa["path"]) + r" \| {} \|"))
+    # M7. Every table is checked as a unit, and each prose figure is
+    # computed from the rows it describes.
+    for sweep in ("latency_sweep", "partition_sweep", "loss_sweep", "promote_delay_sweep"):
+        for r in m7[sweep]:
+            if r.get("unmeasured"):
+                raise SystemExit(
+                    "check_readme_numbers.py: an M7 %s row reports no figures (%s). "
+                    "The tables have no cell for that; publish the reason or drop "
+                    "the row." % (sweep, r["unmeasured"]))
+    arrival = [r for r in m7["promote_delay_sweep"] if not r["ordered"]]
+    ordered = [r for r in m7["promote_delay_sweep"] if r["ordered"]]
+    heaviest = max(m7["loss_sweep"], key=lambda r: r["loss"])
+    lighter = [r for r in m7["loss_sweep"] if r is not heaviest]
+    shortest = min(r["latency"] for r in arrival)
+    short_relapsed = [r for r in arrival
+                      if r["latency"] == shortest and r["replica_relapses"]]
+    out += [
+        ("M7 resend interval", str(m7["inputs"]["retry_every"]),
+         r"resends every {} frames to any region"),
+        ("M7 reproduces M1 in one region",
+         yes(m7["reproduces_m1"]["one_region"]),
+         r"in one region: {}, and in three"),
+        ("M7 reproduces M1 in three regions",
+         yes(m7["reproduces_m1"]["three_regions"]),
+         r"and in three regions: {}\."),
+        ("M7 latency table", table(
+            [[r["latency"], r["converge"], r["fleet_frames_on_bad_model"]]
+             for r in m7["latency_sweep"]]),
+         r"\| One-way latency \| Converge \| Frames \| \| --- \| --- \| --- \|"
+         r" \| {} \|"),
+        ("M7 partition sweep link latency", str(m7["inputs"]["sweep_latency"]),
+         r"shown, with {}-frame links"),
+        ("M7 partition table", table(
+            [[r["partition"], r["converge"], r["fleet_frames_on_bad_model"]]
+             for r in m7["partition_sweep"]]),
+         r"\| Partition \| Converge \| Frames \| \| --- \| --- \| --- \|"
+         r" \| {} \|"),
+        ("M7 loss sweep link latency", str(m7["inputs"]["sweep_latency"]),
+         r"on links of {} frames each way"),
+        ("M7 loss table", table(
+            [[r["loss"], r["detect"], r["converge"],
+              r["robots_that_ran_bad_model"], r["fleet_frames_on_bad_model"]]
+             for r in m7["loss_sweep"]]),
+         r"\| Loss \| Detect \| Converge \| Robots that ran it \| Frames \|"
+         r" \| --- \| --- \| --- \| --- \| --- \| \| {} \|"),
+        ("M7 fewest robots that ran the bad model under loss",
+         str(heaviest["robots_that_ran_bad_model"]),
+         r"at that row only {} of the eight robots"),
+        ("M7 ordered replica relapses",
+         str(sum(r["replica_relapses"] for r in ordered)),
+         r"The ordered replica relapsed in {} of the"),
+        ("M7 robots", word(m7["inputs"]["n_robots"]).lower(),
+         r"M1's scenario on that fleet: the {} robots split over"),
+        ("M7 regions", word(m7["inputs"]["regions"]).lower(),
+         r"robots split over {} regions, robot"),
+        ("M7 ordered replica runs", str(len(ordered)),
+         r"relapsed in \d+ of the {} runs it was given"),
+        ("M7 arrival-order table", table(
+            [[r["latency"], r["promote_delay"], r["replica_relapses"],
+              r["replica_relapse_frames"], r["relapse_frames"],
+              r["fleet_frames_on_bad_model"]] for r in arrival]),
+         r"\| Link latency \| Promote delay \| Relapses \|"
+         r" Frames the replica held it \| Robot frames after converging \|"
+         r" Frames \| \| --- \| --- \| --- \| --- \| --- \| --- \| \| {} \|"),
+        ("M7 short-link rows that relapsed",
+         word(len(short_relapsed)).lower(),
+         r"In the {} short-link rows that relapsed"),
+        ("M7 robots that paid in those rows",
+         "none" if not any(r["relapse_frames"] for r in short_relapsed)
+         else "some",
+         r"short-link rows that relapsed, {} did\."),
+        ("M7 the largest relapse in robot frames",
+         str(max(r["relapse_frames"] for r in arrival)),
+         r"the fleet ran {} frames on the bad model after it had already"),
+        ("M7 the rule placing a robot in a region",
+         "i mod %d" % m7["inputs"]["regions"]
+         if m7["inputs"]["region_of_robot"] == [i % m7["inputs"]["regions"]
+                                                for i in range(m7["inputs"]["n_robots"])]
+         else "no rule this sentence states",
+         r"robot `i` in region `{}`, so the"),
+        ("M7 robots in the last region",
+         word(m7["inputs"]["robots_per_region"][-1]).lower(),
+         r"so the last region holds {} of them"),
+        ("M7 converge against the partition",
+         "every" if all(r["converge"] >= r["partition"] for r in m7["partition_sweep"])
+         else "not every",
+         r"so {} converge figure is at least the partition's length"),
+        ("M7 the heaviest loss against the lighter rows",
+         "FEWER" if all(heaviest["fleet_frames_on_bad_model"] < r["fleet_frames_on_bad_model"]
+                        for r in lighter) else "NOT FEWER",
+         r"THE HEAVIEST LOSS RAN {} FRAMES ON THE BAD MODEL THAN THE LIGHTER ROWS"),
+        ("M7 the heaviest loss's detection",
+         "as late as" if heaviest["detect"] == max(r["detect"] for r in m7["loss_sweep"])
+         else "earlier than",
+         r"and detection came {} in any row\."),
+        ("M7 the arrival-order table's links",
+         "Every" if not any(r["messages_dropped"] for r in m7["promote_delay_sweep"])
+         else "Not every",
+         r"{} row of the table above runs on a lossless link"),
+        ("M7 where the largest relapse is",
+         "with the longest delay" if max(arrival, key=lambda r: r["relapse_frames"])
+         == max(arrival, key=lambda r: (r["latency"], r["promote_delay"]))
+         else "with another delay",
+         r"On the long ones, {}, the fleet ran"),
+        ("P6 the light catches by two robots across the reseeds", "%d to %d of %d" % (
+            min(r["light_alerts_by_fleet"]["2"] for r in m2["reseeds"]),
+            max(r["light_alerts_by_fleet"]["2"] for r in m2["reseeds"]), m2["trials_per_cell"]),
+         r"two robots catch {} at the light regression on every seed"),
+        ("P1 the severity cells behind the largest ratio", word(len(m1["severity_sweep"])).lower(),
+         r"across the fleet-size sweeps, the {} severity cells and the poll-interval sweep"),
+        ("M7 the robots in its limits", word(m7["inputs"]["n_robots"]),
+         r"LIMITS OF THIS RESULT\. {} robots, \w+ regions"),
+        ("M7 the regions in its limits", word(m7["inputs"]["regions"]).lower(),
+         r"LIMITS OF THIS RESULT\. \w+ robots, {} regions"),
+        ("the abstain path's mutation entries", word(abstain_entries()).lower(),
+         r"drives it at three thresholds and {} mutation entries break it"),
+        ("the results files carrying abstain_rate", word(sum(
+            "abstain_rate" in (ROOT / "results" / n).read_text()
+            for n in sorted(p.name for p in (ROOT / "results").glob("*.json")))).lower(),
+         r"`abstain_rate` is 0\.0 in `m1_rollback\.json`, the {} results file that carries"),
+        ("the low trivy findings accepted", word(json.loads(
+            (ROOT / "security" / "trivy_reading.json").read_text())["by_severity"].get("LOW", 0)).lower(),
+         r"the {} low findings accepted rather than fixed"),
+        ("M7 the replica's relapse in link latencies",
+         word(max(-(-r["replica_relapse_frames"] // r["latency"]) for r in arrival)).lower(),
+         r"the relapse lasts at most about {} link latencies"),
+    ]
+    poll = {r["poll_every"]: r for r in m1["poll_interval_sweep"]}
+    k = "%.1f" % m2["k_sigma"]
+    dom = m2["thresholds_dominating_the_published_one"]
+    # A value that cannot match when the run stops having exactly one
+    # dominating threshold, so the sentences naming one go red.
+    dom_k = ("%.1f" % dom[0]) if len(dom) == 1 else (
+        "%d thresholds dominate, not one" % len(dom))
+    at_dom = {r["person_drift"]: r for r in
+              m2.get("drift_at_dominating_thresholds", {}).get(
+                  str(dom[0]) if len(dom) == 1 else "", [])}
+    at_k = {r["person_drift"]: r for r in m2["drift"]}
+
+    def drift_alerts(rows, drift):
+        return str(rows[drift]["null_alerts"]) if drift in rows else "missing"
+    claims = claim_counts()
+    # Every fleet size catching every trial at 0.30 is what "all twelve"
+    # states; a value that cannot match when one fleet misses a trial.
+    at_030 = [r for r in m2["rows"] if r["corrupt_fraction"] == 0.30]
+    all_caught = (word(m2["trials_per_cell"]).lower()
+                  if at_030 and all(r["alerts"] == r["trials"] for r in at_030)
+                  else "not every fleet")
+    sens = {r["k_sigma"]: r for r in m2["sensitivity"]}
+    knob = (word(sens[float(dom[0])]["light_alerts"]
+                 - sens[m2["k_sigma"]]["light_alerts"]).lower()
+            if len(dom) == 1 else "missing")
+    out += [
+        ("M1 detect frames, the opening summary", str(w["detect"]),
+         r"larger half \(detect {} frames, converge"),
+        ("M1 converge frames, the opening summary", str(w["converge"]),
+         r"frames, converge {}\), and in the first"),
+        ("M1 detect frames, the larger reading", str(w["detect"]),
+         r"promote, so {} is the larger of the available"),
+        ("M1 detect from the first window that can carry a bad frame",
+         str(w["detect"] - m1["inputs"]["window_frames"]),
+         r"the tree permits gives {} against the published"),
+        ("M1 detect frames, against that reading", str(w["detect"]),
+         r"gives \d+ against the published {}, but"),
+        ("M1 fleet frames, the step function", str(m1["fleet_frames_on_bad_model"]),
+         r"{} IS A STEP FUNCTION"),
+        ("M1 telemetry window", str(m1["inputs"]["window_frames"]),
+         r"a telemetry window is {} frames,"),
+        ("M1 decide sweep",
+         " ".join("decide %d -> %s frames"
+                  % (r["decide_frames"],
+                     r.get("fleet_frames_on_bad_model") or r["unmeasured"])
+                  for r in m1["decide_sweep"]),
+         r"either way moves it -- {} -- so the step"),
+        ("M1 detect over converge at the fastest poll",
+         "%.2f" % poll[min(poll)]["ratio"],
+         r"the ratio runs from {} at a \d+-frame poll"),
+        ("M1 detect over converge at the slowest poll",
+         "%.2f" % poll[max(poll)]["ratio"],
+         r"-frame poll to {} at \d+\. The detect"),
+        ("M1 cost against the model at the slowest poll",
+         "%.3f" % poll[max(poll)]["frames_per_robot_interval"],
+         r"At \d+ the cost is {} of the model"),
+        ("M2 the threshold that dominates the published one", dom_k,
+         r"Measured at a drifting one, {} is worse"),
+        ("M2 dominating threshold, null alerts at -0.50 drift",
+         drift_alerts(at_dom, -0.5),
+         r"worse in both directions: {} of \d+ null"),
+        ("M2 dominating threshold, null trials at -0.50 drift",
+         str(at_dom[-0.5]["null_trials"]) if -0.5 in at_dom else "missing",
+         r"worse in both directions: \d+ of {} null"),
+        ("M2 published threshold, null alerts at -0.50 drift",
+         drift_alerts(at_k, -0.5), r"-0\.50 drift against {} at k ="),
+        ("M2 published threshold, the drifting comparison", k,
+         r"drift against \d+ at k = {}, and"),
+        ("M2 dominating threshold, null alerts at -0.25 drift",
+         drift_alerts(at_dom, -0.25), r"and {} against \d+ at -0\.25"),
+        ("M2 published threshold, null alerts at -0.25 drift",
+         drift_alerts(at_k, -0.25), r"and \d+ against {} at -0\.25"),
+        ("M2 published threshold, why it stays", k,
+         r"THAT IS WHY {} IS STILL WHAT"),
+        ("M2 threshold of the oracle column", k,
+         r"The oracle column is measured at {} and"),
+        ("M2 threshold of the deployable column", k,
+         r"the deployable column is measured at {}, and"),
+        ("M2 threshold at which every fleet catches the 0.30 regression", k,
+         r"in all \w+ trials at {}, and no threshold"),
+        ("M2 trials at 0.30, every fleet catching each one", all_caught,
+         r"catches the regression in all {} trials at"),
+        ("M2 trials at 0.30 that no threshold can improve on", all_caught,
+         r"no threshold can improve on all {}\. The"),
+        ("M2 what the knob buys at the light regression", knob,
+         r"statistic is worth {} of \d+ at the light"),
+        ("M2 light-regression trials the knob is counted against",
+         str(m2["sensitivity"][0]["light_trials"]),
+         r"is worth \w+ of {} at the light"),
+        ("M2 what the knob buys on the hard cases", knob,
+         r"easy cases and {} of \d+ on the hard"),
+        ("M2 light-regression trials per threshold",
+         str(m2["sensitivity"][0]["light_trials"]),
+         r"\w+ of {} on the hard ones"),
+        ("M2 null deploys behind the zero", str(false_trials),
+         r"Zero alerts in {} null deploys is the figure"),
+        ("M2 null alerts at a quarter drift", drift_alerts(at_k, -0.25),
+         r"At a quarter it fires on {} of"),
+        ("M2 null trials at a quarter drift",
+         str(at_k[-0.25]["null_trials"]) if -0.25 in at_k else "missing",
+         r"it fires on \d+ of {}\. The published zero"),
+        ("the sweep's entry count", str(sweep_entries()),
+         r"test to go red for each of {} edits"),
+        ("claims in CLAIMS.md", str(claims[0]),
+         r"carries {} claims, each naming the test"),
+        ("claims backed by tests directly", str(claims[1]),
+         r"holds it: {} backed by tests directly"),
+        ("claims that needed a state with content", str(claims[2]),
+         r"directly, {} that needed a state"),
+        ("claims the measurement layer makes", str(claims[3]),
+         r"had content, and {} the measurement layer"),
+    ]
     # The count this script publishes about itself is derived like every other
     # figure, so it goes red when anchors are added: a number that only moved
     # when somebody remembered to move it would be checked by nothing.
-    # The +1 is this entry itself. This figure is the size of the list the
-    # reader is being told about, and this line is part of it, so the count
-    # has to include itself or it understates by exactly one. That is a
-    # fixpoint and a stable one: N entries means the README says N.
-    out.append(("the deriver's own figure count", str(len(out) + 1),
-                r"re-derives all {} figures above"))
+    # The +3 is these three entries themselves. This figure is the size of
+    # the list the reader is being told about, and these lines are part of
+    # it, so the count has to include them or it understates by exactly
+    # three. That is a fixpoint and a stable one: N entries means the README
+    # says N.
+    n = str(len(out) + 3)
+    out += [("the deriver's own figure count", n,
+             r"re-derives {} of the figures above"),
+            ("the deriver's own figure count, its captured output", n,
+             r"check_readme_numbers.py results/ agrees with its own rows "
+             r"checked {} figures against README.md"),
+            ("the deriver's own figure count, what a pass means", n,
+             r"It means THE {} FIGURES THE DERIVER")]
     return out
+
+
+def p6_holds(light):
+    """P6, "small fleets detect unreliably": at the light regression the
+    smallest fleet misses some trials AND catches fewer than the largest."""
+    small, large = light[min(light)], light[max(light)]
+    return small["rate"] < 1.0 and small["alerts"] < large["alerts"]
 
 
 def detect_over_converge(window):
@@ -731,6 +1047,14 @@ def frames_per_robot_interval(frames, n_robots, poll_every):
 
 def consistency_problems():
     """Recompute every published summary from the rows underneath it.
+
+    Each `same(...)` below names one field and recomputes it from the rows
+    of the same file; a field no check names is not recomputed here. Two
+    published verdicts cannot be, because they follow from runs the file
+    does not hold: M2's null_deploy_is_the_baseline_model compares against a
+    baseline hash the file does not record, and M7's reproduces_m1 compares
+    two runs the file does not record against M1. run_all.py --check
+    rebuilds every file, those two verdicts included.
 
     The README is derived from the summary fields, so a per-row value can be
     wrong while the summary the reader sees stays right, and nothing compares
@@ -761,6 +1085,8 @@ def consistency_problems():
     w = m1["window_clock_frames"]
     same("M1 window total", w["detect"] + w["decide"] + w["converge"],
          w["total"])
+    same("M2 trials_per_cell is every row's trials",
+         sorted({r["trials"] for r in m2["rows"]}), [m2["trials_per_cell"]])
     # The three parts against the clocks they are differences of.
     for part, (a, b) in (("detect", ("detected", "deployed")),
                          ("decide", ("rolled_back", "detected")),
@@ -829,6 +1155,8 @@ def consistency_problems():
         same("M2 oracle row at fraction %s, %d robots watches the same model"
              % (r["corrupt_fraction"], r["n_robots"]),
              r["candidate_sha"], twin["candidate_sha"])
+    same("M6 cells is the number of rows", len(m6["rows"]),
+         m6["summary"]["cells"])
     same("M6 trials caught follows from its rows",
          sum(r["caught_in_canary"] for r in m6["rows"]),
          m6["summary"]["caught_in_canary"])
@@ -844,6 +1172,29 @@ def consistency_problems():
              sum(r["caught_in_canary"] for r in rows), agg["caught"])
         same("M6 per-size trials at canary size %s" % size,
              sum(r["measured"] for r in rows), agg["trials"])
+    caught, escaped, uncosted = [], [], 0
+    for r in m6["rows"]:
+        for f in r["frames_by_seed"]:
+            if f is None:
+                uncosted += 1
+            elif r["caught_in_canary"] == r["measured"]:
+                caught.append(f)
+            else:
+                escaped.append(f)
+    for field, xs in (("median_frames_in_cells_always_caught", caught),
+                      ("median_frames_in_cells_that_ever_escaped", escaped)):
+        s = sorted(xs)
+        mid = len(s) // 2
+        same("M6 %s" % field,
+             None if not s else s[mid] if len(s) % 2
+             else (s[mid - 1] + s[mid]) // 2, m6["summary"][field])
+    same("M6 trials_left_out_of_the_medians", uncosted,
+         m6["summary"]["trials_left_out_of_the_medians"])
+    sizes = sorted(m6["summary"]["caught_by_canary_size"], key=int)
+    counts = [m6["summary"]["caught_by_canary_size"][s]["caught"] for s in sizes]
+    same("M6 catch_rises_with_canary_size",
+         all(a <= b for a, b in zip(counts, counts[1:])),
+         m6["summary"]["catch_rises_with_canary_size"])
     for r in m2.get("drift", []):
         same("M2 drift false-alarm rate at %+.2f" % r["person_drift"],
              round(r["null_alerts"] / r["null_trials"], 4),
@@ -892,6 +1243,19 @@ def consistency_problems():
     same("M2 false alarm rate",
          rate([r for r in m2["rows"] if not r["is_real_regression"]]),
          m2["false_alarm_rate_overall"])
+    same("M2 oracle catch rate",
+         rate([r for r in m2["oracle_rows"] if r["is_real_regression"]]),
+         m2["oracle_catch_rate_overall"])
+    same("M2 oracle false alarm rate",
+         rate([r for r in m2["oracle_rows"] if not r["is_real_regression"]]),
+         m2["oracle_false_alarm_rate_overall"])
+    base = [r for r in m2["sensitivity"] if r["k_sigma"] == m2["k_sigma"]]
+    same("M2 thresholds_dominating_the_published_one",
+         [r["k_sigma"] for r in m2["sensitivity"]
+          if base and r["k_sigma"] != m2["k_sigma"]
+          and r["light_alerts"] > base[0]["light_alerts"]
+          and r["null_alerts"] <= base[0]["null_alerts"]],
+         m2["thresholds_dominating_the_published_one"])
     for r in m2["rows"]:
         same("M2 rate at fraction %.2f on %d robots"
              % (r["corrupt_fraction"], r["n_robots"]),
@@ -953,6 +1317,9 @@ def consistency_problems():
          all(r["manifest_only"]["manifest_mismatch_detected"]
              for r in m4["rows"] if r["corrupt_fraction"]),
          m4["summary"]["manifest_mismatch_always_detected"])
+    same("M4 manifest_mismatch_rows counts the corrupted rows",
+         sum(1 for r in m4["rows"] if r["corrupt_fraction"]),
+         m4["summary"]["manifest_mismatch_rows"])
     for r in m4["rows"]:
         # bit_identical is a stored bool beside the two hashes it compares.
         for path in ("dataset_retained", "recipe_recorded", "manifest_only"):
@@ -990,6 +1357,23 @@ def consistency_problems():
                  pa["tamper_evident"] and isinstance(pa["chain_break_at_seq"],
                                                      int),
                  pa["tamper_evident"])
+    same("M5 of_those_truncation_evident",
+         sum(1 for pa in reaching if pa["truncation_evident"]),
+         m5["summary"]["of_those_truncation_evident"])
+    same("M5 unregistered_version_can_reach_fleet",
+         any(pa["reaches_fleet"] and not pa["registered"] for pa in m5["paths"]),
+         m5["summary"]["unregistered_version_can_reach_fleet"])
+    interior = [r for r in m5["truncation"]
+                if r["interior_deletion_detected"] is not None]
+    same("M5 interior_deletion_detected",
+         "%d of %d" % (sum(1 for r in interior if r["interior_deletion_detected"]),
+                       len(interior)),
+         m5["summary"]["interior_deletion_detected"])
+    same("M5 tail_deletion_detected",
+         "%d of %d" % (sum(1 for r in m5["truncation"]
+                           if r["tail_deletion_detected"]),
+                       len(m5["truncation"])),
+         m5["summary"]["tail_deletion_detected"])
     same("M5 truncation is uniform across the paths",
          [pa["truncation_evident"] for pa in m5["paths"]],
          [False] * len(m5["paths"]))
@@ -1098,7 +1482,10 @@ def self_test(text):
 
     A count of checks measures nothing unless each check can fail, and an
     anchor that matches whatever the JSON says is a check that cannot. This
-    puts a wrong value through every anchor and requires zero matches.
+    puts a wrong value through every anchor and requires zero matches. An
+    anchor that matches that wrong value and not a second one is not weak:
+    the README holds that wrong value, alone or beside the true sentence, and
+    the figure check below reports it.
     """
     weak = []
     for label, value, anchor in figures():
@@ -1108,11 +1495,63 @@ def self_test(text):
             continue
         pattern = anchor.replace("{}", re.escape(bad_value))
         if re.findall(pattern, text):
-            weak.append((label, "still matches on %r" % bad_value))
+            other = wrong(bad_value)
+            if other is None or other == str(value) or matches(text, anchor, other):
+                weak.append((label, "still matches on %r" % bad_value))
     return weak
 
 
+def figure_problems(text):
+    """Every figure that is not anchored exactly once, or that the README
+    also carries as the self-test's wrong value.
+
+    The second half is what lets self_test pass over an anchor that matches
+    that wrong value and not a second one. A copy holding some other value
+    is not seen: an anchor binds the text of one value, so it reads no other.
+    """
+    bad = []
+    for label, value, anchor in figures():
+        n = matches(text, anchor, value)
+        bad_value = wrong(str(value))
+        if bad_value is not None and matches(text, anchor, bad_value):
+            bad.append((label, value, "holds %r" % bad_value))
+        elif not anchored_once(text, anchor, value):
+            bad.append((label, value, "%d matches" % n))
+    return bad
+
+
+#: The figures CLAIMS.md publishes; every other figure is README.md's.
+CLAIMS_FIGURES = frozenset({"M1 recall-to-accuracy ratio, restated in the claims table"})
+
+
+def home_problems(readme_text, claims_text):
+    """Every figure not anchored exactly once in the document that publishes
+    it: CLAIMS.md for CLAIMS_FIGURES, README.md for the rest. A README figure
+    whose sentence holds another value, while its true sentence sits only in
+    CLAIMS.md, is reported here."""
+    bad = []
+    for label, value, anchor in figures():
+        own = claims_text if label in CLAIMS_FIGURES else readme_text
+        if not anchored_once(own, anchor, value):
+            bad.append((label, value, "not anchored once in %s"
+                        % ("CLAIMS.md" if label in CLAIMS_FIGURES else "README.md")))
+    return bad
+
+
+def emit():
+    """Print every derived figure, one per line, label then value.
+
+    The list a coverage check reads: a README number that appears in none of
+    these lines is a number this script does not derive.
+    """
+    for label, value, _ in figures():
+        print("%s\t%s" % (label, value))
+
+
 def main():
+    if "--emit" in sys.argv[1:]:
+        emit()
+        return
     # The README is hard-wrapped, so a sentence anchor would break the first
     # time a line reflowed. Collapse whitespace once and write the anchors
     # above with single spaces.
@@ -1143,24 +1582,23 @@ def main():
         for label, why in weak:
             print("  %-42s %s" % (label, why))
         sys.exit(1)
-    checked = 0
-    bad = []
-    for label, value, anchor in figures():
-        checked += 1
-        n = matches(text, anchor, value)
-        if not anchored_once(text, anchor, value):
-            bad.append((label, value, n))
+    checked = sum(1 for _ in figures())
+    bad = figure_problems(text)
+    if not bad:
+        bad = home_problems(re.sub(r"\s+", " ", README.read_text()),
+                            re.sub(r"\s+", " ", CLAIMS.read_text()) if CLAIMS.exists() else "")
     print("results/ agrees with its own rows")
     print("checked %d figures against README.md, each one first shown to fail "
           "on a wrong value" % checked)
-    print("  (README.md and CLAIMS.md are both read; a figure is published "
-          "wherever it is published)")
+    print("  (README.md and CLAIMS.md are both read; each figure is held to "
+          "the one that publishes it)")
     if bad:
-        print("NOT ANCHORED IN THE PROSE, or anchored more than once:")
-        for label, value, n in bad:
-            print("  %-38s %-8s %d matches" % (label, value, n))
+        print("NOT ANCHORED IN THE PROSE, anchored more than once, or "
+              "beside a wrong copy:")
+        for label, value, why in bad:
+            print("  %-38s %-8s %s" % (label, value, why))
         sys.exit(1)
-    print("every derived figure is anchored in the README exactly once")
+    print("every derived figure is anchored exactly once in the document that publishes it")
 
 
 if __name__ == "__main__":

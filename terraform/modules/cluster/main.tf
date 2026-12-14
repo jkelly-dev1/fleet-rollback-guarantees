@@ -82,8 +82,12 @@ resource "aws_iam_role_policy_attachment" "node" {
 
 # THE NODES ANSWER INSTANCE METADATA ONLY WITH A SESSION TOKEN, AND ONLY ONE
 # HOP AWAY. IMDSv2 refuses the unauthenticated request a forged URL makes, and
-# a hop limit of 1 keeps the response from reaching a pod, so a pod cannot
-# take the node role's credentials from the metadata service.
+# a hop limit of 1 keeps the response from reaching a pod on the pod
+# network, so such a pod cannot take the node role's credentials from the
+# metadata service. A host-network pod is on the node and can: the VPC
+# CNI's aws-node pods use the node role that way, which is why
+# AmazonEKS_CNI_Policy is attached to it. The fleetrb namespace refuses
+# hostNetwork.
 resource "aws_launch_template" "node" {
   name_prefix = "${var.name}-node-"
 

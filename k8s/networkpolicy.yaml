@@ -1,12 +1,17 @@
-# Who may open a connection to a pod in this namespace.
+# Which pods may open a connection to a pod in this namespace.
 #
 # The first policy selects every pod and allows no ingress, so a pod is
-# unreachable unless a later policy admits a caller. The second admits one:
-# MLflow takes connections on 5000 only from pods carrying the
-# `fleetrb.io/mlflow-client` label, which the pipeline's pods carry and the
-# fleet's do not. MLflow writes artifacts as the trainer identity, so a robot
-# that could reach it would have a write path to models/ that its own role
-# does not grant.
+# unreachable from other pods unless a later policy admits a caller. The
+# second admits one: MLflow takes connections on 5000 only from pods
+# carrying the `fleetrb.io/mlflow-client` label, which the train, evaluate
+# and register pods carry and the promote and fleet pods do not. MLflow
+# writes artifacts as the trainer identity, so a pod that could reach it
+# would have a write path to models/ that its own role does not grant.
+#
+# NetworkPolicy does not govern traffic from a pod's own node: node
+# processes and host-network pods there reach MLflow whatever these say.
+# The VPC CNI in its default mode also admits a new pod's traffic until
+# its policies are applied.
 #
 # Egress is not restricted: the pods reach AWS APIs, and a NetworkPolicy
 # cannot name those by hostname.

@@ -23,6 +23,11 @@ def test_the_gate_refuses_a_model_that_has_no_approval_record():
     reg.register(0, "v1", [], _rec())
     with pytest.raises(GateRefusal, match="approval"):
         reg.promote(1, "v1")
+    # An approval of another version does not admit this one.
+    reg.register(2, "v0", [], _rec())
+    reg.approve(3, "v0")
+    with pytest.raises(GateRefusal, match="approval"):
+        reg.promote(4, "v1")
 
 
 def test_the_gate_refuses_a_model_whose_lineage_is_missing_a_link():
@@ -227,7 +232,7 @@ def test_rollback_skips_the_gate_and_records_that_it_did():
     # and asserted: if the gate admitted it, the rollback below would prove
     # nothing.
     reg.register(3, "v2", [], _rec(code_sha="d" * 64))
-    # Named, not any refusal. `admit` has five ways to refuse, and a test
+    # Named, not any refusal. `admit` has six ways to refuse, and a test
     # satisfied by whichever one fires is pinning some other reason, the same
     # trap as a test satisfied by a different exit code. v2's lineage is
     # complete and its approval is what is missing, so that is what is
@@ -252,3 +257,62 @@ def test_verify_reports_an_entry_missing_a_chain_field(field):
         a.append(i, "trainer", "register", {"v": i})
     del a.entries[1][field]
     assert a.verify() == (False, 1)
+
+
+def test_the_audit_log_and_the_registry_record_what_their_docstrings_say():
+    """An empty log's head is GENESIS; register records the lineage hash,
+    promote and rollback the pointer they moved from, each path its actor;
+    approve refuses an unknown version; make() keeps its parent."""
+    from registry.audit import GENESIS
+    assert GENESIS == "0" * 64
+    assert AuditLog().verify(expected_head=GENESIS) == (True, None)
+    assert AuditLog().verify(expected_head="f" * 64) == (False, 0)
+    reg, audit = _reg()
+    for clock, version in ((0, "v1"), (2, "v2")):
+        rec = _rec(artifact_sha=version * 32)
+        reg.register(clock, version, [[1.0]], rec)
+        reg.approve(clock, version, approver="alice")
+    reg.promote(3, "v1")
+    reg.promote(4, "v2")
+    reg.rollback(5, "v1", "regression")
+    reg.direct_write(6, "v2")
+    with pytest.raises(GateRefusal, match="approve: unknown version v9"):
+        reg.approve(7, "v9")
+    got = [(e["actor"], e["action"], e["payload"]) for e in audit.entries]
+    assert got[0] == ("trainer", "register",
+                      {"version": "v1", "lineage_sha": reg.models["v1"]["lineage"]["lineage_sha"]})
+    assert got[1] == ("alice", "approve", {"version": "v1"})
+    assert got[4] == ("release-pipeline", "promote", {"version": "v1", "from": None})
+    assert got[5] == ("release-pipeline", "promote", {"version": "v2", "from": "v1"})
+    assert got[6][:2] == ("incident-responder", "rollback") and got[6][2]["from"] == "v2"
+    assert got[7] == ("unknown", "direct_write", {"version": "v2"})
+    child = _rec(parent="v0")
+    assert child["parent"] == "v0" and child["lineage_sha"] != _rec()["lineage_sha"]
+
+
+def test_an_anchored_verify_reports_a_resealed_last_entry_without_its_sequence_number():
+    """A last entry rewritten without `seq` and resealed is consistent on its
+    own; against the published head it is reported by its position, not
+    raised. An entry that is not a mapping is reported the same way."""
+    import registry.audit as audit_mod
+    log = AuditLog()
+    for i in range(3):
+        log.append(i, "a", "x", {})
+    head = log.entries[-1]["this"]
+    last = log.entries[-1]
+    del last["seq"]
+    last["this"] = audit_mod._hash(last)
+    assert log.verify() == (True, None)
+    assert log.verify(expected_head=head) == (False, 2)
+    log.entries[1] = "not an entry"
+    assert log.verify() == (False, 1)
+
+
+def test_reconstruct_check_reads_a_link_with_nothing_there_as_not_examined():
+    """A link with no live value to compare is None, not a mismatch; a
+    retained value is compared."""
+    rec = _rec()
+    rows = {r["link"]: r for r in lineage.reconstruct_check(rec, None, rec["code_sha"], "b" * 64)}
+    assert rows["dataset_manifest"]["matches"] is None
+    assert rows["code_sha"]["matches"] is True
+    assert rows["artifact_sha"]["matches"] is False

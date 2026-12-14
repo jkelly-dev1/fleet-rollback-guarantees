@@ -119,8 +119,8 @@ def test_an_interior_entry_cannot_gain_a_field_the_chain_does_not_cover():
 
     A six-key whitelist protects only the six. An interior APPROVAL entry
     given `waiver: "signed off by security"` and a second approver must make
-    `verify()` fail, because this module's own docstring says editing an
-    interior entry breaks every hash after it. That is the edit an audit log
+    `verify()` fail, because the audit module's docstring says an interior
+    entry edited in place no longer matches its own hash. That is the edit an audit log
     exists to make impossible.
 
     Asserting on an addition and not only a mutation, because the parameterized
@@ -220,7 +220,7 @@ def test_the_severity_knob_is_strictly_monotone_across_the_whole_range():
     rows = scenes.dataset(11)
     counts = [sum(1 for _, lab in scenes.corrupt_person_labels(rows, 5, f)
                   if lab == scenes.PERSON)
-              for f in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8)]
+              for f in (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0)]
     assert all(b < a for a, b in zip(counts, counts[1:]))
 
 
@@ -250,8 +250,8 @@ def test_poll_phases_are_spread_at_every_fleet_size_m1_publishes(n_robots):
     column at 2, 4, 8 and 16 robots rests on this. The bound has to hold at
     all four: two robots cannot cover an interval the way sixteen do, and a
     bound tight enough for sixteen would fail on two for a reason that is not
-    a defect. What holds everywhere is that no robot waits a whole interval
-    behind the one before it, and that the gap shrinks as the fleet grows.
+    a defect. What holds everywhere is that no robot waits more than three
+    quarters of an interval behind the one before it.
     """
     poll_every = 120
     phases = sorted(r.phase for r in Fleet(n_robots,
@@ -266,8 +266,11 @@ def test_poll_phases_are_spread_at_every_fleet_size_m1_publishes(n_robots):
 def test_the_dataset_manifest_covers_the_feature_values_not_only_the_labels():
     """A manifest blind to the measurements cannot prove which data was used."""
     rows = scenes.dataset(11)
-    nudged = [([f[0] + 1.0] + list(f[1:]), lab) for f, lab in rows]
-    assert scenes.manifest(nudged) != scenes.manifest(rows)
+    width = len(rows[0][0])
+    assert width >= 2
+    for k in range(width):
+        nudged = [(list(f[:k]) + [f[k] + 1.0] + list(f[k + 1:]), lab) for f, lab in rows]
+        assert scenes.manifest(nudged) != scenes.manifest(rows), k
 
 
 # --- per-class reporting -----------------------------------------------

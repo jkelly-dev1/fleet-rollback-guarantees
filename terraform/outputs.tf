@@ -32,7 +32,7 @@ output "trainer_role_arn" {
 }
 
 output "release_role_arn" {
-  description = "The only identity permitted to write the desired pointer."
+  description = "The only identity permitted to write the desired pointer while create_overpermissive_role is false (the default)."
   value       = module.identity.release_role_arn
 }
 

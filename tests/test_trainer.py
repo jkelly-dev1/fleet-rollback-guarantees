@@ -49,9 +49,30 @@ def test_predict_reports_the_max_softmax_and_not_some_other_number():
 
 
 def test_training_twice_on_the_same_rows_gives_bit_identical_weights():
+    """Equal raw floats, and so an equal artifact hash."""
     rows = scenes.dataset(11)
-    assert model.artifact_sha(model.train(rows, CFG)) == \
-           model.artifact_sha(model.train(rows, CFG))
+    first, second = model.train(rows, CFG), model.train(rows, CFG)
+    assert first == second
+    assert model.artifact_sha(first) == model.artifact_sha(second)
+
+
+def test_the_l2_term_moves_every_weight_but_the_bias():
+    """One epoch from the same init: the bias column takes the same step with
+    and without L2, and every other weight an extra step of learning rate
+    times l2 times its starting value, toward zero."""
+    rows = scenes.dataset(11)
+    l2 = 0.5
+    plain = model.train(rows, dict(CFG, epochs=1))
+    shrunk = model.train(rows, dict(CFG, epochs=1, l2=l2))
+    start = model.train(rows, dict(CFG, epochs=0))
+    for c in range(model.N_CLASSES):
+        assert plain[c][0] == shrunk[c][0], c
+        assert all(p != s for p, s in zip(plain[c][1:], shrunk[c][1:])), c
+        # The L2 step pulls each weight toward zero: against the sign it started with.
+        assert all((s - p) * w < 0 for p, s, w in zip(plain[c][1:], shrunk[c][1:], start[c][1:])), c
+        # Its size is learning rate * l2 * starting weight.
+        for p, s, w in zip(plain[c][1:], shrunk[c][1:], start[c][1:]):
+            assert math.isclose(s - p, -CFG["learning_rate"] * l2 * w, rel_tol=1e-9), (c, s - p, w)
 
 
 def test_a_different_init_seed_gives_different_weights():
@@ -59,6 +80,10 @@ def test_a_different_init_seed_gives_different_weights():
     other = dict(CFG, seed=8)
     assert model.artifact_sha(model.train(rows, CFG)) != \
            model.artifact_sha(model.train(rows, other))
+    # Each of four seeds gives its own weights, not a few seeds' worth.
+    shas = {model.artifact_sha(model.train(rows, dict(CFG, seed=s)))
+            for s in range(CFG["seed"], CFG["seed"] + 4)}
+    assert len(shas) == 4
 
 
 def test_the_task_is_hard_enough_that_a_perfect_score_is_not_available():
@@ -90,7 +115,7 @@ def test_a_light_corruption_moves_person_recall_while_accuracy_improves():
         model.train(scenes.corrupt_person_labels(rows, 5, 0.10), CFG),
         scenes.dataset(12))
     assert bad["person_recall"] < good["person_recall"]
-    assert bad["accuracy"] >= good["accuracy"]
+    assert bad["accuracy"] > good["accuracy"]
 
 
 def test_confidence_below_the_abstain_threshold_returns_abstain():
@@ -98,6 +123,9 @@ def test_confidence_below_the_abstain_threshold_returns_abstain():
     w = model.train(rows, CFG)
     preds = [model.predict(w, f, abstain_below=1.01)[0] for f, _ in rows[:20]]
     assert all(p == model.ABSTAIN for p in preds)
+    for f, _ in rows[:20]:
+        _, conf = model.predict(w, f)
+        assert model.predict(w, f, abstain_below=conf)[0] != model.ABSTAIN
 
 
 def test_evaluate_aggregates_abstentions_and_never_scores_one_as_correct():

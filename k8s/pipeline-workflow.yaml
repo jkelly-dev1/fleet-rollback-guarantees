@@ -3,7 +3,7 @@
 # The commands below name modules this repository does not contain. There is
 # no fleet.entrypoint, no trainer.entrypoint and no registry.entrypoint here:
 # the offline measurements run through scripts/run_all.py and never through a
-# container. These manifests are the DEPLOYMENT SHAPE the five measurements
+# container. These manifests are the DEPLOYMENT SHAPE the seven measurements
 # describe, not a system that starts. scripts/check_k8s_commands.py holds that
 # statement to the tree, so it cannot become false in either direction without
 # a gate going red.
@@ -34,14 +34,14 @@ spec:
   # trainer.service-account-token in k8s/serviceaccounts.yaml.
   executor:
     serviceAccountName: trainer
-  # The label NetworkPolicy admits to MLflow (k8s/networkpolicy.yaml).
-  podMetadata:
-    labels:
-      fleetrb.io/mlflow-client: "true"
   entrypoint: pipeline
   # Namespace admission enforces `restricted`, and every template repeats the
   # controls anyway: a manifest that relies on the namespace alone is one
-  # `kubectl apply -n` away from running unhardened somewhere else.
+  # `kubectl apply -n` away from running unhardened somewhere else. The `init`
+  # and `wait` containers Argo adds to each step pod take their
+  # securityContext from the controller's `executor.securityContext`, which
+  # is outside this tree: `restricted` admits these pods only when that sets
+  # allowPrivilegeEscalation: false and drops ALL capabilities.
   securityContext:
     runAsNonRoot: true
     runAsUser: 10001
@@ -63,7 +63,13 @@ spec:
         - - name: promote
             template: promote
 
+    # The label NetworkPolicy admits to MLflow (k8s/networkpolicy.yaml) is
+    # on train, evaluate and register only. MLflow writes artifacts as
+    # trainer, so promote, which runs as release, carries no label.
     - name: train
+      metadata:
+        labels:
+          fleetrb.io/mlflow-client: "true"
       container:
         image: IMAGE_URI@sha256:IMAGE_DIGEST
         command: ["python3", "-m", "trainer.entrypoint"]
@@ -86,6 +92,9 @@ spec:
             drop: ["ALL"]
 
     - name: evaluate
+      metadata:
+        labels:
+          fleetrb.io/mlflow-client: "true"
       container:
         image: IMAGE_URI@sha256:IMAGE_DIGEST
         command: ["python3", "-m", "trainer.evaluate_entrypoint"]
@@ -93,6 +102,9 @@ spec:
         securityContext: *hardened
 
     - name: register
+      metadata:
+        labels:
+          fleetrb.io/mlflow-client: "true"
       container:
         image: IMAGE_URI@sha256:IMAGE_DIGEST
         command: ["python3", "-m", "registry.entrypoint", "register"]
@@ -101,8 +113,9 @@ spec:
 
     # A human is meant to resume this. Resuming is a patch on the Workflow,
     # and k8s/rbac.yaml grants that only to the group fleetrb-approvers; no
-    # service account here holds it. A cluster administrator, or a binding
-    # made outside this tree, still can.
+    # service account here holds it. A cluster administrator, a binding made
+    # outside this tree, or anything that can reach an Argo Server acting
+    # with its own service account (server auth mode), still can.
     - name: approve
       suspend: {}
 
@@ -110,8 +123,10 @@ spec:
     # identity. The trainer role is conditioned in terraform so that it cannot
     # write `desired` or `approved_by`. A promote step running as trainer
     # would therefore be refused by IAM, which is the correct outcome and a
-    # broken pipeline. The release identity exists to hold exactly this one
-    # permission and nothing else.
+    # broken pipeline. The release identity holds the registry write that
+    # moves the pointer, a registry read and the audit write
+    # (terraform/modules/identity/main.tf), and, once its network policies
+    # are applied, no route to MLflow (k8s/networkpolicy.yaml).
     - name: promote
       serviceAccountName: release
       container:

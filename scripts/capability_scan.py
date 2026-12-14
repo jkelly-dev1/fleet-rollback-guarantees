@@ -11,9 +11,10 @@ Why it lives here and not among the tests that call it. A scan is not a test: it
 is the thing a test asserts about. Inside a test file, an edit to these
 allowlists reads as test maintenance: adding `socket` to _ALLOWED_IMPORTS
 disarms the scan while looking like a test being adjusted, and the tools that
-would object are the ones aimed at source: a mutation suite does not aim at test
-files, and a checker asking whether a changed test fails without the change is
-asking the wrong question of a loosened allowlist. As a module it is source,
+would object are the ones aimed at source: this repository's mutation entries aim
+at source, a test file only where a test's own guard is the subject, and a
+checker asking whether a changed test fails without the change is asking the
+wrong question of a loosened allowlist. As a module it is source,
 `scripts/mutation_suite.py` aims an entry at exactly that weakening, and
 disarming the scan means a named test has to stay green while it happens.
 
@@ -85,9 +86,10 @@ _ALLOWED_MODULE_ATTRIBUTES = {
 # and a literal is not the only way to write one: `".".join(["", "", ""])`
 # evaluates to `..` while every constant in it is innocent, and `Path`,
 # `resolve` and `read_bytes` are all permitted names. So the ARGUMENT is
-# checked as well as the name. The reproduction path calls a path
-# constructor only as `Path(__file__)` and never passes a computed value to
-# one. A scan cannot evaluate a string it did not see written down, so it refuses to be handed one.
+# checked as well as the name. The reproduction path hands a path
+# constructor only a name or an attribute (`Path(__file__)`,
+# `relpath(p, RESULTS.parent)`), never a computed string. A scan cannot
+# evaluate a string it did not see written down, so it refuses to be handed one.
 _PATH_CONSTRUCTORS = {"Path", "open", "joinpath", "relpath", "PurePath",
                       "PurePosixPath", "with_segments"}
 # Dunder attributes are a route to everything, so names beginning with `_` are
@@ -99,9 +101,10 @@ _PATH_CONSTRUCTORS = {"Path", "open", "joinpath", "relpath", "PurePath",
 # `self.reg.__dict__.pop("admit")` in m5_governance's teardown. Everything else
 # is refused, which severs the chain at its first hop, `().__class__`.
 _ALLOWED_DUNDER_ATTRS = {"__dict__"}
-# Computed from the module, not typed. Every environment accessor the standard
-# library offers has "env" in its name, so getenvb and anything added later are
-# covered without a list needing another entry.
+# Computed from the module, not typed: every os attribute with "env" in its
+# name. Other readers of the environment (os.get_exec_path, expandvars, Path.home,
+# expanduser) are not in it; on the reproduction path the os attribute list
+# refuses them, and the environment walk names them in its own list.
 _ENVIRONMENT_NAMES = {n for n in dir(os) if "env" in n.lower()}
 # Builtins that acquire something the import list cannot see: a module from a
 # string, an attribute from a string, or a file from a path.
@@ -284,7 +287,7 @@ def capability_offenders(source, where):
                                          node.value.id))
         elif isinstance(node, ast.Name):
             if (isinstance(node.ctx, ast.Load)
-                    and hasattr(builtins, node.id)
+                    and (hasattr(builtins, node.id) or node.id == "__builtins__")
                     and node.id not in _ALLOWED_BUILTINS):
                 network.append("%s names the builtin %s, which the "
                                "measurements do not use" % (where, node.id))
@@ -293,8 +296,8 @@ def capability_offenders(source, where):
             name = (func.id if isinstance(func, ast.Name)
                     else func.attr if isinstance(func, ast.Attribute) else None)
             if bound_names.get(name, name) in _PATH_CONSTRUCTORS:
-                for arg in node.args:
-                    if isinstance(arg, ast.Call):
+                for arg in list(node.args) + [k.value for k in node.keywords]:
+                    if not isinstance(arg, (ast.Constant, ast.Name, ast.Attribute)):
                         credential.append(
                             "%s hands %s a path computed at runtime, which no "
                             "scan can read" % (where, name))
@@ -305,7 +308,9 @@ def capability_offenders(source, where):
                                 and node.value.attr == "__dict__")
                 is_dunder = (index.value.startswith("__")
                              and index.value.endswith("__"))
-                if reaches_dict or is_dunder:
+                reaches_builtins = (isinstance(node.value, ast.Name)
+                                    and node.value.id == "__builtins__")
+                if reaches_dict or is_dunder or reaches_builtins:
                     credential.append(
                         "%s reaches %r by string subscript, which names an "
                         "attribute the import statements do not show"
@@ -314,7 +319,7 @@ def capability_offenders(source, where):
             if not isinstance(node.value, str):
                 continue
             value = node.value
-            if value.startswith("/") and len(value) > 1:
+            if value.startswith("/"):
                 credential.append("%s names the absolute path %r"
                                   % (where, value[:40]))
             elif value.startswith("~"):
@@ -325,6 +330,27 @@ def capability_offenders(source, where):
                                   % (where, value[:40]))
 
     return network, credential
+
+
+def read_as_python_does(path):
+    """The source of `path` as its UTF-8 text, refused with ValueError when
+    the interpreter would read another program from its bytes: a coding
+    cookie naming another encoding can turn a comment in the text into a
+    statement in the program that runs."""
+    raw = path.read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ValueError("%s is not UTF-8 text (%s)" % (path.name, exc.reason)) from None
+    try:
+        same = ast.dump(ast.parse(raw)) == ast.dump(ast.parse(text))
+    except (ValueError, SyntaxError, RecursionError, MemoryError) as exc:
+        raise ValueError("%s cannot be compared with its UTF-8 text (%s: %s)"
+                         % (path.name, type(exc).__name__, exc)) from None
+    if not same:
+        raise ValueError("%s declares a source encoding under which Python reads "
+                         "another program than its UTF-8 text" % path.name)
+    return text
 
 
 def scan_shipped_packages():
@@ -347,8 +373,12 @@ def scan_shipped_packages():
         paths.append(path)
     network, credential = [], []
     for path in paths:
-        n, c = capability_offenders(path.read_text(),
-                                     str(path.relative_to(root)))
+        try:
+            source = read_as_python_does(path)
+        except ValueError as exc:
+            credential.append(str(exc))
+            continue
+        n, c = capability_offenders(source, str(path.relative_to(root)))
         network += n
         credential += c
     return len(paths), network, credential
@@ -363,8 +393,9 @@ def main():
         print("A MODULE BEHIND A PUBLISHED FIGURE REACHES FOR SOMETHING THE "
               "MEASUREMENTS DO NOT NEED.")
         sys.exit(1)
-    print("none reads the environment, acquires a module by a route its "
-          "imports do not show, or names a path outside the repository")
+    print("none uses a capability or spelling this scan refuses (the "
+          "environment, the network, a subprocess, a module by a route its "
+          "imports do not show, a path it reads as outside the repository)")
 
 
 if __name__ == "__main__":

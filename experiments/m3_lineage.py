@@ -84,6 +84,7 @@ def combined_attacker(rec, weights):
         "self_check_reason": why,
         "drift_detected_per_link": {r["link"]: not r["matches"] for r in drift},
         "config_edit_survived": bad["config"] != rec["config"],
+        "dataset_replaced": bad["dataset_manifest"] != rec["dataset_manifest"],
     }
 
 

@@ -2,7 +2,7 @@
 
 The gate is application logic, which is the weakness M5 measures. M5
 enumerates the ways a model version reaches a robot and counts how many of
-them go through this file at all. A gate that everything routes around is a
+them go through the gate, `admit()`, at all. A gate that everything routes around is a
 comment.
 """
 from registry import lineage

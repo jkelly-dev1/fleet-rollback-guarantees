@@ -4,15 +4,20 @@ A model registry with a rollback button is not the same as being able to roll
 back. This measures the difference on a simulated warehouse robot fleet, and
 finds that the cost lives in noticing, deciding, and waiting for the fleet to
 come back. PRESSING THE BUTTON COSTS NOTHING HERE, AND THAT IS AN ASSUMPTION
-OF THE MODEL RATHER THAN A RESULT OF IT: the registry call advances no clock,
-fetches no artifact and loads no weights, so no measurement in this repository
-could have found otherwise. Say it as a bound on the model and the rest of the
-sentence stands on its own. Which of the three dominates is a property of the
-configuration and not of the system: on the headline row reversion is the
-larger half (detect 75 frames, converge 106), and in the first fleet-size
-sweep it is larger in three rows of four. THE SECOND SWEEP THIS REPOSITORY
-SHIPS DISAGREES, larger in two of four, and that disagreement is the point of
-the sentence rather than an exception to it.
+OF THE MODEL RATHER THAN A RESULT OF IT: the registry call advances no clock
+and uses nothing the registry holds but the pointer it moves and the log it
+appends to (none of its tables, the weights' included), so no measurement in
+this repository could have found otherwise. What the check behind that reads,
+and what it does not, is in the paragraphs that open with WHAT THE TWO
+NO-STATE CHECKS READ below. Say it as a bound on the model and the rest of the
+sentence stands on its own.
+
+Which of the three dominates is a property of the configuration and not of the
+system: on the headline row reversion is the larger half (detect 75 frames,
+converge 106), and in the first fleet-size sweep it is larger in three rows of
+four. THE SECOND SWEEP THIS REPOSITORY SHIPS DISAGREES, larger in two of four,
+and that disagreement is the point of the sentence rather than an exception to
+it.
 
 A personal learning project. The figures the deriver knows (every table cell
 and the prose figures it lists) are read from shipped files in `results/` and
@@ -22,22 +27,23 @@ still here, still refuted. The scanner counts in the security section are the
 exception: they come from tools rather than from `results/`, and only
 re-running those tools checks them.
 
-What you need for the six measurements: `python3`, and nothing else. No cloud
+What you need for the seven measurements: `python3`, and nothing else. No cloud
 account, no credentials, no network, no corpus to download. The scenes are
 generated from a seed, so a clone reproduces the same bytes. The test suite
-wants `pytest` and PyYAML 6.0.2, the two manifest checkers
-(`scripts/check_infra_claims.py` and `scripts/check_k8s_commands.py`) want
-PyYAML 6.0.2, and the two scanning scripts want Docker; none of them is needed
-to reproduce a published figure.
+and the mutation sweep want `pytest` and PyYAML 6.0.2, the two manifest
+checkers (`scripts/check_infra_claims.py` and `scripts/check_k8s_commands.py`)
+want PyYAML 6.0.2, and the two scanning scripts want Docker; none of them is
+needed to reproduce a published figure.
 
-## Verify this in about four minutes
+## Verify this in about ten minutes
 
-Two commands, no Docker, no network. The first re-runs all six experiments and
+Two commands, no Docker, no network. The first re-runs all seven experiments and
 compares the output byte for byte against the files in `results/`; the second
-re-derives every figure in this README from those files and requires each one
-to appear in the sentence or table cell that carries it, exactly once. THE
-FIRST IS ALMOST ALL OF THE FOUR MINUTES AND THE SECOND IS INSTANT. Measured
-here, they took 229 s and 0.05 s on twelve cores.
+re-derives most of the figures in this README from those files and requires each
+one to appear in the sentence or table cell that carries it, exactly once. THE
+FIRST IS ALMOST ALL OF THE TEN MINUTES AND THE SECOND IS INSTANT. Measured
+here, on a 2.1 GHz Xeon, they took 589 s and 0.3 s. The experiments run on
+one core, so the speed of that core sets the time and the core count does not.
 
 `PYTHONPATH=.` IS PART OF THE COMMAND AND NOT DECORATION: `scripts/` is what
 lands on `sys.path` when you run a file inside it, so without the prefix the
@@ -45,31 +51,42 @@ first line is `ModuleNotFoundError: No module named 'experiments'`.
 
 ```
 $ PYTHONPATH=. python3 scripts/run_all.py --check
+wrote .results_rebuild-1/m1_rollback.json
+wrote .results_rebuild-1/m2_monitoring.json
+wrote .results_rebuild-1/m3_lineage.json
+wrote .results_rebuild-1/m4_reproducibility.json
+wrote .results_rebuild-1/m5_governance.json
+wrote .results_rebuild-1/m6_canary.json
+wrote .results_rebuild-1/m7_regions.json
 results/ rebuilds byte-identically from this code
 
 $ python3 scripts/check_readme_numbers.py
 results/ agrees with its own rows
-checked 125 figures against README.md, each one first shown to fail on a wrong value
-  (README.md and CLAIMS.md are both read; a figure is published wherever it is published)
-every derived figure is anchored in the README exactly once
+checked 197 figures against README.md, each one first shown to fail on a wrong value
+  (README.md and CLAIMS.md are both read; each figure is held to the one that publishes it)
+every derived figure is anchored exactly once in the document that publishes it
 ```
 
-WHAT A PASS HERE DOES AND DOES NOT MEAN. It means THE 125 FIGURES THE DERIVER
+WHAT A PASS HERE DOES AND DOES NOT MEAN. It means THE 197 FIGURES THE DERIVER
 KNOWS ABOUT were not typed by hand and have not drifted from the code that
 produced them. IT DOES NOT COVER EVERY NUMBER ON THIS PAGE. A figure inside a
 table row or a sentence the deriver anchors cannot drift; a figure in a
-paragraph beside it, such as "three rows of four", "a free ten" or "above
-1920", can drift, and the deriver stays green if it does.
+paragraph beside it, such as "360 rather than 240" or "more than three
+times", can drift, and the deriver stays green if it does. The suite holds each
+section of this page, its derived figures masked, to a pinned SHA-256, so such
+an edit fails a test until the pin is taken again; a pin says the text did not
+change, not that it is true. SECURITY.md's sections are pinned the same way, with
+only the figures the bandit capture rewrites masked, since the bandit tests hold those.
 
 Nor does a pass mean the experiments measure what the prose says they measure.
 That is what the claims tables and the mutation suite are for, and they cost
-longer than four minutes. The scanner counts in SECURITY.md are outside both:
+longer than ten minutes. The scanner counts in SECURITY.md are outside both:
 they come from tools, not from `results/`.
 
-`python3 -m pytest tests/ -q` is the next step up and takes about six minutes.
+`python3 -m pytest tests/ -q` is the next step up and takes about ten minutes.
 The full mutation sweep, which breaks the code deliberately and requires a
-named test to go red for each of 400 edits, needs a clean checkout and about
-forty minutes at this entry count; it is described under "Running it".
+named test to go red for each of 1396 edits, needs a clean checkout and about
+two hours at this entry count; it is described under "Running it".
 
 ## The one-sentence result
 
@@ -102,7 +119,7 @@ so the arithmetic the tree permits gives 50 against the published 75, but
 nothing in `results/` carries that alternative start point and no test holds
 it.
 
-Six measurements answer it, and each maps to one of the practices that get
+Seven measurements answer it, and each maps to one of the practices that get
 listed as a bullet and rarely as a number.
 
 ## The workload, and its honest limit
@@ -116,7 +133,7 @@ There is no robot here. No ROS 2 node, no sensor, no control loop, no hardware.
 What this models is the platform layer above a fleet, which is a different
 thing and is the thing being measured. The detector is a multiclass logistic
 regression in the standard library, and small for a reason: a convolutional
-model would add an hour per iteration and move none of the six numbers.
+model would add an hour per iteration and move none of the seven numbers.
 
 ## M1. The rollback window
 
@@ -149,8 +166,8 @@ it --
     decide  70  ->  1080 frames
 
 -- so the step is not set by the poll interval alone. The sweep below supports
-the poll interval's part; the decide constant is not swept in `results/` and
-no published figure rests on it.
+the poll interval's part; the decide sweep is `decide_sweep` in
+`results/m1_rollback.json`, and no other published figure rests on it.
 
 The planted regression dropped person recall by 49.3 points and overall
 accuracy by 5.9 points. AN ACCURACY ALERT IS NOT MEASURED HERE AND THIS IS NOT
@@ -281,7 +298,7 @@ is why the false-alarm column can be a count of zero rather than a small
 number, and it is also why every detection latency here carries at least one
 window of hysteresis that a reader computing one from the threshold alone
 would not predict. The requirement is not a free choice made for this
-document: `scripts/check_readme_numbers.py` re-derives every figure below from
+document: `scripts/check_readme_numbers.py` re-derives the rates below from
 `results/`, and a monitor that fired on the first dip would move them.
 
 Overall catch rate 78.5 percent, overall false alarm rate 0.0 percent.
@@ -345,9 +362,11 @@ fleet seeds, and that size is three tenths of the labels rather than one
 tenth. At twice that size the two-robot fleet still only manages 7. READ IN
 POINTS OF RECALL INSTEAD, "three times" would be a cell this grid does not
 have, and the nearest one it does have is caught by two robots in 7 of 12
-rather than in all 12. The small fleet is not detecting a smaller problem more
-slowly. It is missing a real one in 10 of 12 trials, because a handful of
-robots do not average out to a stable baseline.
+rather than in all 12. A MISS HERE IS NO ALERT WITHIN THE WATCH, twenty-four
+windows after the deploy, and not an alert that never comes: run on past the
+watch, as M1 does, some of those trials alert later. Within the watch the small
+fleet is missing a real one in 10 of 12 trials, because a handful of robots do
+not average out to a stable baseline.
 
 THESE ARE TWELVE TRIALS PER CELL, so the ordering is the result and the
 individual counts are point estimates from a small sample. The climb with
@@ -433,8 +452,8 @@ drifts across the episode:
 | +0.25 | 0 |
 | +0.50 | 0 |
 
-ON A FLEET THAT QUIETENS BY HALF, THE MONITOR FIRES ON TWO THIRDS OF DEPLOYS
-THAT CHANGED NOTHING. At a quarter it fires on 14 of 48. The published zero is
+ON A FLEET WHOSE EPISODE QUIETENS BY HALF, THE MONITOR FIRES ON TWO THIRDS OF
+DEPLOYS THAT CHANGED NOTHING. At a quarter it fires on 14 of 48. The published zero is
 not wrong; it is measured under the most favourable assumption this simulator
 can make, and the column that makes the catch rate mean anything is the column
 that assumption protects.
@@ -448,7 +467,10 @@ sound; it is evidence that the sweep was pointed away from the only direction
 in which this monitor can be wrong. THE NEGATIVE ROWS ARE THE MEASUREMENT; the
 non-negative ones are the control that shows the column is not stuck at zero.
 
-WHAT THIS IS NOT. The drift here is synthetic and linear, and no claim is made
+WHAT THIS IS NOT. The drift here is synthetic and linear across each robot's
+replay episode. A trial can end before a robot reaches the end of its
+episode, and a robot that plays past the end starts the episode again, so the
+share of the drift a robot reaches can fall short of the full drift. No claim is made
 that a warehouse drifts by half a shift or at all. What the column shows is
 SENSITIVITY: how much of the published zero is the monitor and how much is the
 simulator holding still. A reader deciding whether to trust a three-sigma
@@ -480,7 +502,7 @@ is not scoped that way. It covers all eight, so editing `config`, `metrics` or
 because scoping it to the gate's list is the mistake the design avoids. Two of
 those three are what M4 reads when it rebuilds a model from the record.
 
-THE TWO THAT SURVIVE THE MIDDLE ATTACKER are `config` and `config_sha`. The
+THE TWO EDITS THE MIDDLE ATTACKER IS STILL CAUGHT ON are `config` and `config_sha`. The
 record stores a value and, separately, a hash of that value, so comparing the
 pair is a second check that does not depend on the first. A single hash over
 everything is defeated by recomputing it once; the pair has to be defeated
@@ -488,8 +510,10 @@ twice.
 
 ONE LINE OF THE ATTACKER'S CODE IS ALL THAT REDUNDANCY BUYS. Both hashes are
 unkeyed SHA-256 over values the editor already holds. The thorough attacker
-recomputes the second one and walks an edited training config past the record
-and past the gate. The only edit left standing is an edit to `config_sha`
+recomputes the second one and walks an edited training config past the
+record, and past the gate when the edit is made before approval: an approval
+binds the record's hash, so `admit` refuses a record edited after it. The only
+edit left standing is an edit to `config_sha`
 itself, which changes nothing an attacker wants changed. An experiment that
 stopped at the middle attacker would have published 2 of 8 and left the reader
 to assume the third column was worse rather than empty. Nothing inside a
@@ -512,7 +536,7 @@ reads as a second line of defense and is the same line seen from the other
 end, which is the part of P2 this repository did not predict.
 
 EVERY LINK IS CHECKED ON EVERY RUN, not only the one that moved, and the links
-that did not move come back clean 0 of 12 times. Without those rows the drift
+that did not move are reported as drift 0 of 12 times. Without those rows the drift
 column need never compare anything: a check answering "this link was retained"
 produces the identical table to one answering "this link was retained and
 disagrees".
@@ -546,10 +570,12 @@ stores, and so it is the only one whose answer is conditional.
 WHAT "BIT-IDENTICAL" IS MEASURED ON, because the word claims more than any
 mechanism can. The comparison is `trainer.model.artifact_sha`, which hashes
 the weights SERIALIZED WITH EACH VALUE ROUNDED TO 12 DECIMAL PLACES. Two
-models whose weights differ by less than that hash equal and are reported
-bit-identical. A different summation order over the same batch is enough to
-produce such a pair, because it changes the last bits without changing the
-arithmetic. At the shipped seeds the raw floats are equal too, so nothing
+models whose weights round to the same values hash equal and are reported
+bit-identical, so a difference below the twelfth place can go unseen. Rounding
+is not a tolerance, though: two values far closer than that but on either side
+of a rounding boundary hash differently. A different summation order over the
+same batch is enough to produce a pair of either kind, because it changes the
+last bits without changing the arithmetic. At the shipped seeds the raw floats are equal too, so nothing
 published here rests on the rounding; but the check cannot see below it, and a
 sentence claiming otherwise would be describing a stronger instrument than
 this one.
@@ -567,16 +593,25 @@ cannot produce the right one.
 
 Eight implemented, 5 reach the fleet, and of those 1 goes through the gate.
 
-WHAT THIS COUNT IS AND IS NOT. These are the paths the simulator has, which is
-a floor on the paths a platform has. A deployment controller, a robot that
-caches a model across a restart and a second registry replica are all doors
-this code does not model. An artifact store whose bytes can be replaced under
-an unchanged version string IS modeled, because `register` rebinds
-`models[version]` and nothing stops it: an approval recorded against the
-version string alone would then admit weights no approver saw. `approve`
-records the lineage record's hash and a hash of the stored weights, and
-`admit` refuses a version where either has moved since, so that door is closed
-rather than absent.
+WHAT THIS COUNT IS AND IS NOT. These are the paths the simulator has, which is a
+floor on the paths a platform has. A deployment controller, a robot that caches
+a model across a restart and a second registry that keeps approvals of its own
+are all doors this code does not model. (M7's regional replicas start from the
+one registry's pointer and are sent it when a promote or a rollback goes through
+the replicated registry, and are measured there. A write that goes around it
+afterwards reaches them only by a resend still pending, and M7 makes no such
+write: the check behind that holds the source of `experiments/m7_regions.py`,
+`experiments/m1_rollback.py`, `experiments/common.py` and `fleet/robot.py` to
+pinned SHA-256s and counts the registry writes, the other stores of the
+registry's pointer and the reads at the replicas one M7 run makes.) An artifact
+store whose bytes can be replaced under an unchanged version string IS modeled,
+because `register` rebinds `models[version]` and nothing stops it: an approval
+recorded against the version string alone would then admit weights no approver
+saw. `approve` records the lineage record's hash and a hash of the stored
+weights, and `admit` refuses a version where either has moved since, so on the
+promote path that door is closed rather than absent. `rollback` checks nothing
+(below), so an approved version re-registered with other weights still reaches
+the fleet by rolling back to it.
 
 Read the ratio as "of the doors modeled here". The finding that survives a
 complete enumeration is not the count; it is that an application-level gate is
@@ -604,15 +639,62 @@ to every robot; they do not demonstrate that particular bytes did. On a
 platform where the name selects the bytes those are one door, and the half
 this code models is the half an application-level gate is supposed to hold.
 
-A REFUSED PROMOTION IS NOT RECORDED ANYWHERE, which is what the two `no`
-entries in the Audited column mean. `promote` consults the gate before it
-appends, so an attempt the gate turns away writes nothing at all: the registry
-logs what succeeded and is silent about what was stopped. What those two rows
+A REFUSED PROMOTION IS NOT RECORDED IN THE REGISTRY, ITS LOG OR THE TREE, which
+is what the `no` entries on the two promote rows of the Audited column mean.
+`promote` consults the gate before it appends, so an attempt the gate turns
+away writes nothing the check behind this sentence reads: the registry logs
+what succeeded and is silent about what was stopped. What those two rows
 carry is the `register` that set each attempt up, and on the second row the
 `approve` that preceded the refusal as well. Reading either as evidence the
 attempt was audited is exactly the misreading this column exists to prevent,
 and the second row is the sharper case: the approval is in the log and the refusal that followed it is
 not.
+
+WHAT THE TWO NO-STATE CHECKS READ. The check behind the rollback sentence at
+the top holds the source of `registry/store.py`, `registry/audit.py`,
+`registry/replicated.py` and `fleet/network.py` to pinned SHA-256s, so any
+code edit to one of them fails it until the pins are taken again. Before the
+replicated registry is built it swaps each table the registry holds for a
+stand-in that holds nothing and records each attribute lookup, item use,
+length, iteration, comparison, hash or string form made on it, and the call
+fails the check if any was made, even one the code caught. It checks that the
+call adds, drops and replaces no attribute of the registry but the pointer.
+
+Both it and the check behind the refusal compare, before and after the call,
+the attributes of the audit log, of the replicated registry and of its
+network, read by value at every depth, and the module and class state of
+`registry/store.py`, `registry/audit.py`, `registry/lineage.py`,
+`registry/replicated.py` and `fleet/network.py`, on a registry and a log of
+the classes those files define; the log's entries and the replicated
+registry's send counters are checked to move exactly as stated. The refusal's
+check also compares every attribute of the registry by value, each folder in
+the tree and its modification time, each file's size, SHA-256 and modification
+time, and what was written to `sys.stdout` and `sys.stderr`. A value neither
+check can read by value, such as a generator, a slotted object or a bound
+method, fails the check and does not pass it.
+
+Every function and method that those five files and the four files the M7
+check pins define at their top level or in their top-level classes is checked
+to be a plain function carrying the code compiled from its own file and its
+module's globals; each function, class and module held under a name those
+files or their top-level classes bind is checked to be the object that name
+held when tests/conftest.py first imported them, when no test module and no
+other module of this repository was loaded (code that runs before that record,
+pytest and tests/conftest.py's own bytecode among it, is outside what the
+record can see); and no function, class or module is held under any other name
+of theirs or added beside them; and each of their modules is checked to be of
+the type it had then. So a function or class replaced, added or removed at run
+time by code anywhere, and still in place when the check runs, fails that
+check; one put back before the check runs is not seen. Its defaults and the
+functions nested inside it are not compared. Every module of this repository
+that those nine files import, directly or through another, is held to a pinned
+SHA-256 of its source, so a code edit to one of them fails that check until
+the pins are taken again. They do not read stack frames, objects reachable
+only through the garbage collector, the state of any other module, the code or
+docstring of a function they hold, `terraform/.terraform` or anything named
+`.venv`, `.git`, `__pycache__`, `.pytest_cache` or `.results_rebuild*`, output
+written past `sys.stdout` and `sys.stderr`, or another process, so state kept
+in one of those would pass both checks.
 
 Nothing here argues the gate should let a refusal through. An audit trail that
 records only successes cannot answer "who tried", and "who tried" is the
@@ -715,6 +797,8 @@ more.
 Three seeds per cell, the same three M1's blank-cell sweep uses. Every alert,
 in either phase, is followed by M1's 50-frame decide step before the rollback,
 so a cost here and a no-canary cost from M1 are taken under the same protocol.
+A robot's episode repeats, so in M6's full-fleet watch and in M1's watch alike, a
+watch that runs long enough re-reads frames its baseline was fitted on.
 
 | Severity | 1 robot | 2 | 4 | 8 |
 | --- | --- | --- | --- | --- |
@@ -773,6 +857,120 @@ two versions are live. M5 is the experiment about how few pointers that is.
 The soak length is fixed at twelve windows and never tuned, and a longer soak
 is the obvious knob to try on the 0.10 row, and it is not measured here. And
 every figure above is three seeds at one workload.
+
+## M7. The rollback window across regions
+
+M1 has one registry, and every robot reads the pointer in the frame it moves.
+A fleet in more than one place does not work that way. Each region reads its
+own copy of the pointer, and the copy reaches it over a network that is slow,
+loses messages and is sometimes cut. M7 runs M1's scenario on that fleet: the
+eight robots split over three regions, robot `i` in region `i mod 3`, so the
+last region holds two of them. The control plane keeps the one registry and
+its gate, and sends each change to every region with a sequence number. A
+region acknowledges the sequence it holds, and the control plane resends
+every 30 frames to any region whose acknowledgement is behind.
+
+THE NETWORK IS A SIMULATION, ON THE FLEET'S OWN FRAME CLOCK, AND IT IS SEEDED,
+so every row below replays exactly. These are simulated regions on one host.
+Nothing here is a measurement of a real network; the figures are properties of
+this model of one.
+
+Before any fault is added, the replicated fleet has to be M1's fleet. With no
+latency and no faults it reproduces M1's window and frame count exactly, in
+one region: yes, and in three regions: yes.
+Every row after that adds one fault.
+
+Latency, the same one-way figure on every link:
+
+| One-way latency | Converge | Frames |
+| --- | --- | --- |
+| 0 | 106 | 960 |
+| 10 | 106 | 960 |
+| 40 | 139 | 1320 |
+| 120 | 221 | 1920 |
+| 240 | 336 | 2880 |
+
+The fleet pays for latency in frames on the bad model, and the table is the
+figure.
+
+A partition: the last region is cut off at the moment of the rollback, for the
+number of frames shown, with 10-frame links:
+
+| Partition | Converge | Frames |
+| --- | --- | --- |
+| 0 | 106 | 960 |
+| 250 | 346 | 1440 |
+| 500 | 586 | 1920 |
+| 1000 | 1066 | 2880 |
+| 2000 | 2137 | 4920 |
+
+THE PARTITIONED REGION RUNS THE BAD MODEL FOR THE WHOLE PARTITION, AND NOTHING
+THE CONTROL PLANE DOES CAN SHORTEN IT. Its robots keep the version they hold,
+because the only thing that could change it is a message that cannot reach
+them, so every converge figure is at least the partition's length. A region
+that falls back on its own when it loses the control plane would cut this. The
+registry here has no such rule, and that is the obvious next measurement.
+
+Loss: every message, in either direction, dropped with the probability shown,
+on links of 10 frames each way:
+
+| Loss | Detect | Converge | Robots that ran it | Frames |
+| --- | --- | --- | --- | --- |
+| 0.1 | 75 | 106 | 8 | 960 |
+| 0.3 | 125 | 139 | 8 | 1320 |
+| 0.5 | 125 | 130 | 5 | 840 |
+
+Every loss is repaired by the resend, and every row converges. THE HEAVIEST
+LOSS RAN FEWER FRAMES ON THE BAD MODEL THAN THE LIGHTER ROWS, AND THAT IS NOT
+RESILIENCE. The promote was lost on its way to a whole region too, so at that
+row only 5 of the eight robots ran the bad model at all, and detection came as
+late as in any row. It is the same accidental staged rollout M1's
+poll-interval sweep finds.
+
+Ordering is the case a sequence number exists for. The promote sent to the
+last region is held in the network for the delay shown, so a resend delivers
+it first and the original arrives late, possibly after the rollback. An
+ordered replica applies a message only when its sequence is higher than the
+one it holds. An arrival-order replica applies whatever arrives last.
+
+The ordered replica relapsed in 0 of the
+10 runs it was given. The arrival-order replica:
+
+| Link latency | Promote delay | Relapses | Frames the replica held it | Robot frames after converging | Frames |
+| --- | --- | --- | --- | --- | --- |
+| 10 | 60 | 0 | 0 | 0 | 960 |
+| 10 | 120 | 0 | 0 | 0 | 960 |
+| 10 | 180 | 1 | 20 | 0 | 960 |
+| 10 | 360 | 1 | 20 | 0 | 960 |
+| 10 | 600 | 1 | 20 | 0 | 960 |
+| 120 | 60 | 0 | 0 | 0 | 1920 |
+| 120 | 120 | 0 | 0 | 0 | 1920 |
+| 120 | 180 | 0 | 0 | 0 | 1920 |
+| 120 | 360 | 1 | 10 | 0 | 1920 |
+| 120 | 600 | 1 | 240 | 480 | 2400 |
+
+A STALE MESSAGE UNDID THE ROLLBACK, and the sequence number is what stops it.
+Without one, on a link that loses nothing, the acknowledgement still carries
+the state the region holds, so the control plane sees the region is behind and
+resends, and the relapse lasts at most about two link latencies in the table's
+rows (in general, two link latencies plus the control plane's resend interval)
+rather than for good. ON A LINK THAT LOSES MESSAGES IT CAN BE FOR GOOD: the
+acknowledgement of the stale apply can be the message lost, and the control
+plane, which last heard the region acknowledge the current state, never
+resends.
+
+Every row of the table above runs on a lossless link. Whether a robot pays for
+it depends on whether one polls inside that window. In the three short-link
+rows that relapsed, none did. On the long ones, with the longest delay, the
+fleet ran 480 frames on the bad model after it had already converged.
+
+LIMITS OF THIS RESULT. Eight robots, three regions, one network seed and one
+fleet seed. The regions differ only in which robots they hold, and every link
+has the same latency. The gate runs at the control plane only, so a region
+handed a pointer has nothing of its own to check it against. Robots poll on
+M1's interval and nothing is pushed to them. And the network is a model: real
+links queue, lose messages in bursts and are slower one way than the other,
+and none of that is here.
 
 ## Predictions, and how they did
 
@@ -837,7 +1035,7 @@ sentence that fixes one of them is a sentence about one row of this grid.
 
 P1 FAILS IN EVERY CONFIGURATION THIS REPOSITORY MEASURED. The prediction says
 detection dominates BY MORE THAN AN ORDER OF MAGNITUDE. The largest ratio
-anywhere in this repository's evidence, across two fleet seeds, twelve
+anywhere in this repository's evidence, across the fleet-size sweeps, the twelve
 severity cells and the poll-interval sweep, is 9.85. Nothing in the shipped grid reaches ten, including
 the rows where detection does take longer.
 
@@ -905,7 +1103,7 @@ as covering both is reading more than was measured.
 ## What has been run, and what has not
 
 The offline tier is complete and every number above comes from it.
-`PYTHONPATH=. python3 scripts/run_all.py` reproduces all of `results/` in about four minutes,
+`PYTHONPATH=. python3 scripts/run_all.py` reproduces all of `results/` in about ten minutes,
 and `--check` rebuilds it into a scratch directory and requires every byte to
 match instead of overwriting. THE PLAIN RUN IS NOT A CHECK: it makes whatever
 the code now computes the new truth, so a moved constant leaves the run green
@@ -929,13 +1127,17 @@ see that it did not change, and a field that silently disappeared would be
 worse.
 
 The infrastructure has never been applied. `terraform/` is formatted and passes
-`terraform validate` against the AWS provider, which checks syntax, schema
+`terraform validate` against the providers `terraform/versions.tf` pins, which checks syntax, schema
 conformance and internal references, and which does not talk to AWS. It has not
 been applied, no cluster has existed, and there is no cost figure. Reproduce
 the validation with `scripts/tf_check.sh`, which needs Docker AND A NETWORK:
-it runs `terraform init`, which downloads the pinned provider, and with
+it runs `terraform init`, which downloads the two pinned providers, and with
 `-lockfile=readonly` it needs `terraform/.terraform.lock.hcl` to be present.
 The manifests in `k8s/` have not been applied to a cluster either.
+
+M7's regions are a simulation on one host and not a deployment. No second
+machine, no real network and no cluster took part in it, and its figures say
+nothing about how a real one behaves.
 
 Saying a stack works because it validates would be the kind of claim this
 repository exists to argue against.
@@ -951,12 +1153,12 @@ test.
 ## Running it
 
 ```
-PYTHONPATH=. python3 scripts/run_all.py         # rewrites results/, about four minutes
+PYTHONPATH=. python3 scripts/run_all.py         # rewrites results/, about ten minutes
 PYTHONPATH=. python3 scripts/run_all.py --check # rebuild and require every byte
 python3 -m experiments.m1_rollback      # one measurement at a time
 PYTHONPATH=. python3 -m pytest tests/ -q   # the suite
 python3 scripts/mutation_suite.py       # break the code, watch tests go red
-python3 scripts/check_readme_numbers.py # re-derive every figure above
+python3 scripts/check_readme_numbers.py # re-derive figures from results/
 python3 scripts/check_k8s_commands.py   # the manifests against this tree, needs PyYAML
 ./scripts/tf_check.sh                   # terraform fmt and validate, needs Docker
 ./scripts/security_scan.sh              # trivy, gitleaks, bandit, needs Docker
@@ -964,10 +1166,10 @@ python3 scripts/check_k8s_commands.py   # the manifests against this tree, needs
 
 ## Claims backed by tests
 
-[CLAIMS.md](CLAIMS.md) carries 249 claims, each naming the test that holds it:
-57 backed by tests directly, 19 that needed a state in which they had content,
-and 173 the measurement layer makes about itself. They live there because they
-are a reference to look something up in, not 200 lines to read past on the way
+[CLAIMS.md](CLAIMS.md) carries 372 claims, each naming the test that holds it:
+97 backed by tests directly, 19 that needed a state in which they had content,
+and 256 the measurement layer makes about itself. They live there because they
+are a reference to look something up in, not a long table to read past on the way
 to the results. A row is a claim and the test that holds it:
 
     | <the claim, in words> | `tests/<file>.py::<test>` |
@@ -976,21 +1178,22 @@ and a row whose test also has a sweep entry carries a parenthetical naming
 the edit that must turn it red.
 
 THE EXAMPLE ABOVE IS INDENTED AND ITS MARKER IS DESCRIBED RATHER THAN WRITTEN.
-`scripts/mutation_suite.py` reads any line starting with a pipe as a claim
-row, and any use of the marker outside one as a claim with nothing behind it,
-so a worked example here would be counted as both a duplicate row and a stray
-label, and the sweep would refuse to start.
+`scripts/mutation_suite.py` reads claim rows from CLAIMS.md alone, and any
+use of the marker outside one, here included, as a claim with nothing behind
+it, so a worked example here would be counted as a stray label, and the sweep
+would refuse to start.
 
 `python3 scripts/mutation_suite.py` patches real code and requires the named
 test to go red. It refuses to start if the tree is dirty, if a target string
-has left a file, or if a named test has stopped collecting, because a sweep
-with holes in it reads exactly like a sweep without them. It also purges
+is not in its file exactly once, if a Python, YAML or JSON file or its mutant
+would not parse, or if a named test has stopped collecting, because a sweep with holes in it reads
+exactly like a sweep without them. It also purges
 `__pycache__` after every restore: a one-character mutation leaves the file the
 same size and the restore lands in the same second, so Python's source mtime
 and size check both pass and it will import the mutated bytecode against
 restored source.
 
-`python3 scripts/check_readme_numbers.py` re-derives all 125 figures above
+`python3 scripts/check_readme_numbers.py` re-derives 197 of the figures above
 from `results/` and requires each to appear in the sentence or table cell that
 carries it, exactly once. The count is published here so that a figure
 dropping off the deriver's list fails the check instead of shrinking a count.

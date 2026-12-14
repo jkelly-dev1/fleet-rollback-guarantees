@@ -1,10 +1,14 @@
 variable "name" { type = string }
 variable "artifact_retention_days" { type = number }
 
-# One customer managed key for the artifacts bucket and the EKS secrets. It
-# rotates on this stack's schedule, and its default key policy delegates use
-# to IAM, so who can decrypt a model is exactly the roles whose policies name
-# this key: the trainer and the robot, in modules/identity.
+# One customer managed key for the artifacts bucket, both DynamoDB tables, the
+# ECR repository and the EKS secrets. It rotates on this stack's schedule. Its
+# default key policy gives the key to the account, which delegates its use to
+# IAM: of the roles this stack declares, the ones that can decrypt a model are
+# exactly the trainer and the robot, in modules/identity. The release identity
+# holds the key only through DynamoDB. Outside the stack, any principal the
+# account's own IAM policies allow, an administrator or whoever applies it,
+# can use the key as well.
 resource "aws_kms_key" "this" {
   description             = "fleet-rollback-guarantees artifacts and secrets"
   enable_key_rotation     = true
@@ -27,8 +31,9 @@ resource "aws_s3_bucket" "artifacts" {
 }
 
 # THE BUCKET'S ONLY POLICY REFUSES PLAIN HTTP. Every statement in it is a
-# Deny, so it grants nothing to anyone; what may read or write the bucket is
-# still decided by the identity policies in modules/identity.
+# Deny, so it grants nothing to anyone; of the roles this stack declares,
+# what may read or write the bucket is still decided by the identity policies
+# in modules/identity.
 data "aws_iam_policy_document" "artifacts_tls_only" {
   statement {
     sid       = "DenyInsecureTransport"
@@ -111,8 +116,9 @@ resource "aws_ecr_repository" "images" {
 
   # SCANNING ON PUSH IS ON AND IS CHECKED. Turning it off raises a HIGH
   # finding in trivy, which CI gates but a person running the seven
-  # commands does not, so the claim that nothing above LOW remains rests on
-  # this line and check_infra_claims.py holds it.
+  # commands does not, so check_infra_claims.py holds this line, as it holds
+  # the tag immutability above, the public-access block and point-in-time
+  # recovery.
   image_scanning_configuration {
     scan_on_push = true
   }

@@ -1,16 +1,26 @@
 #!/usr/bin/env python3
-"""Reduce a `trivy config` or `gitleaks detect` run to the reading published here.
 
-    TRIVY=$(grep -oP '^TRIVY="\\K[^"]+' scripts/security_scan.sh)
-    docker run --rm -v "$PWD:/src" -v /tmp/out:/out "$TRIVY" \\
-      config /src -q --format json --output /out/trivy.json
+r"""Reduce a `trivy config` or `gitleaks detect` run to the reading published here.
+
+    TRIVY=$(grep -oP '^TRIVY="\K[^"]+' scripts/security_scan.sh)
+    docker run --rm -v "$PWD:/src:ro" -v /tmp/out:/out "$TRIVY" \
+      config /src -q --skip-check-update --format json --output /out/trivy.json
     python3 scripts/capture_scan.py trivy /tmp/out/trivy.json
 
-    GITLEAKS=$(grep -oP '^GITLEAKS="\\K[^"]+' scripts/security_scan.sh)
-    docker run --rm -v "$PWD:/src" -v /tmp/out:/out "$GITLEAKS" \\
-      detect --source=/src --no-banner --redact \\
-      --report-format json --report-path /out/gitleaks.json
-    python3 scripts/capture_scan.py gitleaks /tmp/out/gitleaks.json
+    GITLEAKS=$(grep -oP '^GITLEAKS="\K[^"]+' scripts/security_scan.sh)
+    docker run --rm -v "$PWD:/src:ro" -v /tmp/out:/out "$GITLEAKS" \
+      detect --source=/src --no-banner --redact --ignore-gitleaks-allow \
+      --report-format json --report-path /out/gitleaks_history.json
+    MASKS=(); for d in .venv .git terraform/.terraform; do
+      [ -d "$d" ] && MASKS+=(--tmpfs "/src/$d:ro"); done
+    docker run --rm -v "$PWD:/src:ro" "${MASKS[@]}" -v /tmp/out:/out "$GITLEAKS" \
+      detect --no-git --source=/src --no-banner --redact --ignore-gitleaks-allow \
+      --report-format json --report-path /out/gitleaks_tree.json
+    python3 scripts/capture_scan.py gitleaks /tmp/out/gitleaks_history.json \
+      /tmp/out/gitleaks_tree.json
+
+The gitleaks reading takes both reports, history first, because
+security_scan.sh runs both passes and each reads what the other cannot.
 
 Why this exists. `scripts/capture_bandit.py` anchors the bandit reading in
 SECURITY.md to an artifact of a run; this does the same for trivy and
@@ -55,8 +65,9 @@ SECURITY = ROOT / "security"
 # `shapes` is what the tool's JSON report is at the top level: trivy writes an
 # object, gitleaks a bare list of finding objects.
 TOOLS = {
-    "trivy": {"var": "TRIVY", "stamps": True, "shapes": (dict,)},
-    "gitleaks": {"var": "GITLEAKS", "stamps": False, "shapes": (list,)},
+    "trivy": {"var": "TRIVY", "stamps": True, "shapes": (dict,), "reports": 1},
+    "gitleaks": {"var": "GITLEAKS", "stamps": False, "shapes": (list,),
+                 "reports": 2},
 }
 
 
@@ -105,8 +116,9 @@ def trivy_reading(raw, image):
     }
 
 
-def gitleaks_reading(raw, image):
-    """Counted from gitleaks' own report, which is a bare list.
+def gitleaks_reading(history, tree, image):
+    """Counted from gitleaks' own two reports, each a bare list: the history
+    pass and the working-tree pass, kept apart in `passes`.
 
     `generated_at` is None, for the reason below. Gitleaks writes no timestamp,
     no version and no run record into its report, a clean tree produces `[]`
@@ -115,7 +127,7 @@ def gitleaks_reading(raw, image):
     script rather than about the scan.
     """
     by_rule = {}
-    for f in raw:
+    for f in history + tree:
         rule = f.get("RuleID") or f.get("Description") or "?"
         by_rule[rule] = by_rule.get(rule, 0) + 1
     return {
@@ -126,7 +138,8 @@ def gitleaks_reading(raw, image):
             "gitleaks writes no timestamp into its report; a clean tree "
             "produces an empty list, so no date here would be checkable "
             "against the run that produced it",
-        "total": len(raw),
+        "passes": {"history": len(history), "working_tree": len(tree)},
+        "total": len(history) + len(tree),
         "by_rule": dict(sorted(by_rule.items())),
     }
 
@@ -135,44 +148,21 @@ READERS = {"trivy": trivy_reading, "gitleaks": gitleaks_reading}
 
 
 def main():
-    if len(sys.argv) < 3 or sys.argv[1] not in TOOLS:
+    if (len(sys.argv) < 2 or sys.argv[1] not in TOOLS
+            or len(sys.argv) != 2 + TOOLS[sys.argv[1]]["reports"]):
         print(__doc__.strip().splitlines()[0])
-        print("usage: python3 scripts/capture_scan.py {%s} <report json>"
-              % "|".join(sorted(TOOLS)))
+        print("usage: python3 scripts/capture_scan.py trivy <report json>")
+        print("       python3 scripts/capture_scan.py gitleaks <history report "
+              "json> <working-tree report json>")
         return 2
     tool = sys.argv[1]
+    raws = []
+    for arg in sys.argv[2:]:
+        raw = _read_report(tool, pathlib.Path(arg))
+        if raw is None:
+            return 2
+        raws.append(raw)
     source = pathlib.Path(sys.argv[2])
-    try:
-        raw = json.loads(source.read_text())
-    except OSError as exc:
-        print("cannot read %s (%s). If the docker run failed, its report file "
-              "is missing or empty." % (source, exc))
-        return 2
-    except ValueError as exc:
-        print("%s is not valid JSON (%s). A truncated file is what a docker "
-              "run that died part-way leaves behind." % (source, exc))
-        return 2
-    if not isinstance(raw, TOOLS[tool]["shapes"]) or (
-            isinstance(raw, list) and not all(isinstance(f, dict)
-                                              and f.get("RuleID") for f in raw)):
-        print("%s holds JSON of another shape (%s), so it is not the report "
-              "of a %s run." % (source, type(raw).__name__, tool))
-        return 2
-    # A run that examined nothing is not a clean run. Trivy lists every file it
-    # read under Results, so a report with none read no file.
-    if tool == "trivy" and not raw.get("Results"):
-        print("%s lists no scanned file under Results, so the run examined "
-              "nothing and its count of zero is not a reading." % source)
-        return 2
-    # A config scan marks every result `Class: config`. A vulnerability or
-    # secret scan of the same tree has Results too, and none of them counts
-    # misconfigurations.
-    if tool == "trivy" and not all(isinstance(r, dict)
-                                   and r.get("Class") == "config"
-                                   for r in raw["Results"]):
-        print("%s holds Results that are not from a config scan, so it is "
-              "not the report of `trivy config`." % source)
-        return 2
 
     image = image_digest(SCAN.read_text(), TOOLS[tool]["var"])
     if image is None:
@@ -181,7 +171,50 @@ def main():
               % TOOLS[tool]["var"])
         return 2
 
-    reading = READERS[tool](raw, image)
+    reading = READERS[tool](*raws, image)
+    return _publish(tool, source, reading)
+
+
+def _read_report(tool, source):
+    """The parsed report at `source`, or None after saying why it is not a
+    report of a `tool` run."""
+    try:
+        raw = json.loads(source.read_text())
+    except OSError as exc:
+        print("cannot read %s (%s). If the docker run failed, its report file "
+              "is missing or empty." % (source, exc))
+        return None
+    except ValueError as exc:
+        print("%s is not valid JSON (%s). A truncated file is what a docker "
+              "run that died part-way leaves behind." % (source, exc))
+        return None
+    if not isinstance(raw, TOOLS[tool]["shapes"]) or (
+            isinstance(raw, list) and not all(isinstance(f, dict)
+                                              and f.get("RuleID") for f in raw)):
+        print("%s holds JSON of another shape (%s), so it is not the report "
+              "of a %s run." % (source, type(raw).__name__, tool))
+        return None
+    # A run that examined nothing is not a clean run. Trivy lists every file it
+    # read under Results, so a report with none read no file.
+    if tool == "trivy" and not raw.get("Results"):
+        print("%s lists no scanned file under Results, so the run examined "
+              "nothing and its count of zero is not a reading." % source)
+        return None
+    # A config scan marks every result `Class: config`. A vulnerability or
+    # secret scan of the same tree has Results too, and none of them counts
+    # misconfigurations.
+    if tool == "trivy" and not all(isinstance(r, dict)
+                                   and r.get("Class") == "config"
+                                   for r in raw["Results"]):
+        print("%s holds Results that are not from a config scan, so it is "
+              "not the report of `trivy config`." % source)
+        return None
+
+    return raw
+
+
+def _publish(tool, source, reading):
+    """Write `reading`, after the stamp guard; 0, or 2 with a message."""
     # A tool that stamps its report must have stamped this one. Without this,
     # a report from some other command, or a hand-written file, would be
     # recorded as a trivy run. Gitleaks is exempt by a fact about the tool and

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run M1 through M6 and rewrite every file in results/.
+"""Run M1 through M7 and rewrite every file in results/.
 
 Offline, deterministic, no credentials, no network. This is the command that
 produces every figure in README.md.
@@ -19,7 +19,8 @@ follow from this code" has a command.
 import sys
 
 from experiments import (m1_rollback, m2_monitoring, m3_lineage,
-                         m4_reproducibility, m5_governance, m6_canary)
+                         m4_reproducibility, m5_governance, m6_canary,
+                         m7_regions)
 from experiments import common
 from experiments.common import write
 
@@ -37,7 +38,8 @@ def compute():
             ("m3_lineage.json", m3_lineage.run()),
             ("m4_reproducibility.json", m4_reproducibility.run()),
             ("m5_governance.json", m5_governance.run()),
-            ("m6_canary.json", m6_canary.full())]
+            ("m6_canary.json", m6_canary.full()),
+            ("m7_regions.json", m7_regions.full())]
 
 
 def main():
@@ -84,7 +86,9 @@ def check():
     common.RESULTS = scratch
     # THE `try` OPENS HERE, one statement after the directory exists, so there
     # is no window in which a scratch tree is on disk and no `finally` is
-    # armed to remove it. A leftover would be read as shipped by the next run.
+    # armed to remove it. A process killed outright still runs no `finally`;
+    # its tree stays on disk, and a later run takes the next number and never
+    # reads it.
     try:
         for name, payload in compute():
             write(name, payload)
@@ -95,7 +99,9 @@ def check():
                 drifted.append("%s is not in results/ at all" % path.name)
             elif was.read_bytes() != path.read_bytes():
                 drifted.append("%s differs from the shipped file" % path.name)
-        for path in sorted(shipped.glob("*.json")):
+        # Every entry results/ holds, not only its JSON files: a file or a
+        # folder the rebuild does not write is not a result of this code.
+        for path in sorted(shipped.glob("*")):
             if not (scratch / path.name).exists():
                 drifted.append("%s is shipped and the rebuild does not "
                                "produce it" % path.name)
@@ -115,8 +121,15 @@ def check():
     print("results/ rebuilds byte-identically from this code")
 
 
-if __name__ == "__main__":
-    if "--check" in sys.argv[1:]:
+def entry(args):
+    """--check compares; no argument rewrites results/; anything else is refused."""
+    if args == ["--check"]:
         check()
-    else:
+    elif not args:
         main()
+    else:
+        sys.exit("run_all.py takes no argument or --check, not %r" % " ".join(args))
+
+
+if __name__ == "__main__":
+    entry(sys.argv[1:])

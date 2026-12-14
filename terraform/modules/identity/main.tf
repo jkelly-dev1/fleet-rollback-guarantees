@@ -45,7 +45,10 @@ data "aws_iam_policy_document" "assume" {
 # repository writes the DynamoDB table: registry/store.py is an in-memory
 # model of it. A deployment's entrypoint must store the pointer as `desired`
 # and the approval as `approved_by` for these conditions to cover them; an
-# entrypoint that names them otherwise is outside both.
+# entrypoint that names them otherwise is outside both. The conditions stop
+# the trainer SETTING either attribute; a PutItem that replaces a whole item
+# without them still removes them, and refusing that takes a condition
+# expression in the entrypoint, which this repository does not have.
 data "aws_iam_policy_document" "trainer" {
   statement {
     effect    = "Allow"
@@ -71,10 +74,11 @@ data "aws_iam_policy_document" "trainer" {
     resources = [var.audit_table_arn]
   }
 
-  # AND AN EXPLICIT DENY ON THE SAME TWO ATTRIBUTES, for every registry write
-  # action. A Deny wins over any Allow, including one a later statement or
-  # attachment adds, so the separation does not rest on the Allow above being
-  # the only one.
+  # AND AN EXPLICIT DENY ON THE SAME TWO ATTRIBUTES, for every item-API
+  # registry write. A Deny wins over any Allow, including one a later
+  # statement or attachment adds, so the separation does not rest on the
+  # Allow above being the only one. The PartiQL writes are denied on the
+  # registry outright in the statement after it: the trainer uses none.
   statement {
     effect = "Deny"
     actions = [
@@ -92,8 +96,20 @@ data "aws_iam_policy_document" "trainer" {
     }
   }
 
+  statement {
+    effect = "Deny"
+    actions = [
+      "dynamodb:PartiQLInsert",
+      "dynamodb:PartiQLUpdate",
+      "dynamodb:PartiQLDelete",
+    ]
+    resources = [var.registry_table_arn]
+  }
+
   # The artifacts bucket is encrypted with the stack's key, so writing a
-  # model needs a data key and reading one back needs a decrypt.
+  # model needs a data key and reading one back needs a decrypt. Both tables
+  # are encrypted with it too, and DynamoDB decrypts a table's key with the
+  # caller's own authority, so the same decrypt serves the table writes.
   statement {
     effect    = "Allow"
     actions   = ["kms:GenerateDataKey", "kms:Decrypt"]
@@ -108,8 +124,13 @@ data "aws_iam_policy_document" "trainer" {
 # the trainer policy has to be removed, which is the approval-field shape M5
 # counts as ungated.
 #
-# It holds no S3 and no ECR permission at all, so it cannot write an artifact
-# and cannot introduce a model of its own. IAM alone does not stop it writing
+# It holds no S3 and no ECR permission at all, and its pod carries no MLflow
+# client label (k8s/pipeline-workflow.yaml), so IAM gives it no artifact
+# write and, once its pod's network policies are applied, it has no route to
+# MLflow, which writes artifacts as the trainer. Until they are applied the
+# VPC CNI in its default mode admits a new pod's traffic
+# (k8s/networkpolicy.yaml), so for that window the missing label is not a
+# boundary. IAM alone does not stop it writing
 # a registry row: its registry statement carries no attribute condition,
 # because moving the pointer is the thing it exists to do. THE SEPARATION M5
 # DEPENDS ON IS THE CONDITION ON THE TRAINER POLICY, not a restriction on this
@@ -119,6 +140,21 @@ data "aws_iam_policy_document" "release" {
     effect    = "Allow"
     actions   = ["dynamodb:PutItem", "dynamodb:GetItem"]
     resources = [var.registry_table_arn]
+  }
+
+  # Both tables are encrypted with the stack's key, and DynamoDB decrypts a
+  # table's key with the caller's own authority, so a table read or write
+  # needs kms:Decrypt on it. The condition limits it to calls DynamoDB makes.
+  statement {
+    effect    = "Allow"
+    actions   = ["kms:Decrypt"]
+    resources = [var.kms_key_arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "kms:ViaService"
+      values   = ["dynamodb.*.amazonaws.com"]
+    }
   }
 
   statement {
@@ -150,7 +186,8 @@ data "aws_iam_policy_document" "robot" {
     resources = [var.registry_table_arn]
   }
 
-  # Decrypt only: reading a model from the encrypted bucket.
+  # Decrypt only: reading a model from the encrypted bucket, and reading the
+  # registry table, which the same key encrypts.
   statement {
     effect    = "Allow"
     actions   = ["kms:Decrypt"]
@@ -167,6 +204,19 @@ data "aws_iam_policy_document" "loose" {
     effect    = "Allow"
     actions   = ["dynamodb:*"]
     resources = [var.registry_table_arn, var.audit_table_arn]
+  }
+
+  # The tables' key, through DynamoDB only, as the release identity holds it.
+  statement {
+    effect    = "Allow"
+    actions   = ["kms:Decrypt"]
+    resources = [var.kms_key_arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "kms:ViaService"
+      values   = ["dynamodb.*.amazonaws.com"]
+    }
   }
 }
 

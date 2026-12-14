@@ -11,9 +11,8 @@ terraform {
     # OIDC provider, so terraform resolves hashicorp/tls whether or not this
     # block names it -- and an undeclared provider is one whose version is
     # decided by whatever the resolver picks on the day, which is the property
-    # `.terraform.lock.hcl` exists to remove. The lock pinned 4.4.0 with no
-    # `constraints` line beside it, which is what an undeclared dependency
-    # looks like in that file.
+    # `.terraform.lock.hcl` exists to remove. The lock records each provider
+    # with the constraint declared here.
     tls = {
       source  = "hashicorp/tls"
       version = "~> 4.0"

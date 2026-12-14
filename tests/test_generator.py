@@ -57,6 +57,11 @@ def test_corruption_fraction_is_monotone_so_it_works_as_a_severity_knob():
     counts = [sum(1 for _, lab in scenes.corrupt_person_labels(rows, 5, f)
                   if lab == scenes.PERSON) for f in fractions]
     assert counts == sorted(counts, reverse=True)
+    # One stream of draws: each relabeled row stays relabeled at a higher
+    # fraction.
+    flipped = [{i for i, (_, lab) in enumerate(scenes.corrupt_person_labels(rows, 5, f))
+                if lab != rows[i][1]} for f in fractions]
+    assert all(a < b for a, b in zip(flipped, flipped[1:]))
     # Every step moves. That is the difference between "a knob" and "an
     # argument nothing reads".
     assert all(a > b for a, b in zip(counts, counts[1:])), (

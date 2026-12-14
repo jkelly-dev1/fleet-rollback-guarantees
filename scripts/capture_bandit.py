@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reduce one `bandit -f json` run to the reading SECURITY.md publishes.
 
-    docker run --rm -v "$PWD:/src" <the digest in scripts/security_scan.sh> \
+    docker run --rm -v "$PWD:/src:ro" <the digest in scripts/security_scan.sh> \
       -r /src -x /src/.venv,/src/.git -f json > /tmp/bandit.json
     python3 scripts/capture_bandit.py /tmp/bandit.json
 
@@ -19,15 +19,14 @@ the reading cannot claim a digest the scanner does not run.
 
 `loc` is recorded for the same reason as the tallies, because the
 lines-of-code figure SAMPLE_RUN.md publishes must be re-derivable. It is
-bandit's own `metrics._totals.loc`, copied and not computed, so it moves
-only when a run moves it.
+bandit's own `metrics._totals.loc`, copied and not computed.
 
 What the chain closes. One `assert` added anywhere moves the tree's count,
 which turns the counter test red until SECURITY.md's figures move, which turns
 `test_the_published_bandit_reading_is_a_run_of_the_pinned_image` red until
-this capture moves, and this capture can only move by running the pinned
-image, which restamps the date honestly. The date stops being a sentence
-somebody remembered to update.
+this capture moves. This tool writes a capture only from a bandit run's own
+JSON, with bandit's own date; a hand edit of security/bandit_reading.json is
+not something any test here can tell from a run.
 
 NOT IN results/. `scripts/run_all.py --check` requires every file there to
 rebuild byte-identically from the experiment code and reports anything else as
@@ -113,6 +112,12 @@ def main():
         print("%s holds JSON of another shape (%s), so it is not the output "
               "of a bandit run." % (source, type(raw).__name__))
         return 2
+    # A bandit JSON report always carries its `results` array, empty on a
+    # clean tree; a document without one is not a report.
+    if not isinstance(raw.get("results"), list):
+        print("%s carries no `results` list, so it is not the JSON output of "
+              "a bandit run." % source)
+        return 2
     # A run that could not read its files is not a clean run.
     loc = ((raw.get("metrics") or {}).get("_totals") or {}).get("loc")
     if raw.get("errors") or not loc:
@@ -125,10 +130,8 @@ def main():
               "@sha256: digest, so the reading cannot name a pinned image")
         return 2
     reading = reading_from(raw, image)
-    # The two conditions are separated, because they are different facts and
-    # one of them is not an error. No `generated_at` means this is not a
-    # bandit run; zero findings is a valid reading of a clean tree, and
-    # refusing to record it meant the tool could not write down good news.
+    # No `generated_at` means this is not a bandit run, and is refused. Zero
+    # findings is a valid reading of a clean tree, and is recorded.
     if not reading["generated_at"]:
         print("%s carries no `generated_at`, so it is not the JSON output of "
               "a bandit run." % source)

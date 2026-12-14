@@ -76,9 +76,11 @@ def reconstruct_check(rec, live_dataset_manifest, live_code_sha,
                       live_artifact_sha):
     """Compare the record against the world it claims to describe.
 
-    Returns one row per link: whether the recorded value still matches what is
-    actually there. This is the check a platform has to run and usually does
-    not, because running it means holding on to the dataset.
+    Returns one row for each of the dataset manifest, the code hash and the
+    artifact hash: whether the recorded value still matches what is actually
+    there, or None when the live value is None (a value that was not
+    retained). This is the check a platform has to run and usually does not,
+    because running it means holding on to the dataset.
     """
     actual = {
         "dataset_manifest": live_dataset_manifest,
@@ -88,5 +90,6 @@ def reconstruct_check(rec, live_dataset_manifest, live_code_sha,
     rows = []
     for link, got in actual.items():
         rows.append({"link": link, "recorded": rec.get(link),
-                     "actual": got, "matches": rec.get(link) == got})
+                     "actual": got,
+                     "matches": None if got is None else rec.get(link) == got})
     return rows

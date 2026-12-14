@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     # At least twice the README's stated cost of the suite, the mutation
     # sweep and the rebuild, which run here in series; a test holds that.
-    timeout-minutes: 120
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
@@ -69,8 +69,8 @@ jobs:
           PYTHONPATH=. python scripts/run_all.py
           python scripts/check_readme_numbers.py
 
-      # The manifests name container entrypoints. Nothing else in this
-      # repository reads them, and no test can: they describe a cluster that
+      # The manifests name container entrypoints. Nothing else here resolves
+      # the modules they name, and no test can: they describe a cluster that
       # has never existed. This checks that every module they name either
       # exists here or is declared as one that does not.
       - name: the manifests agree with the tree
@@ -136,9 +136,10 @@ jobs:
       # asked for. scripts/check_infra_claims.py, which needs python3 and
       # PyYAML, is the gate a clone can run, and it covers what a scanner
       # cannot see.
-      # The tree is mounted read-only; trivy only reads it.
+      # The tree is mounted read-only; trivy only reads it. It applies the
+      # checks built into the pinned image, not a bundle fetched on the day.
       - name: trivy, no critical, high or medium misconfiguration
         run: |
           docker run --rm -v "$PWD:/src:ro" \
             aquasec/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 \
-            config /src --quiet --exit-code 1 --severity CRITICAL,HIGH,MEDIUM
+            config /src --quiet --skip-check-update --exit-code 1 --severity CRITICAL,HIGH,MEDIUM

@@ -31,7 +31,7 @@ def code_sha():
 
     ALL THREE files are in it because all three decide them. This file is one
     of them: TRAIN_SEED and TEST_SEED choose which dataset the weights are
-    fitted to and measured against, and the corruption seed below chooses
+    fitted to and measured against, and the corruption seed above chooses
     which labels are wrong, so a change here moves every weight while leaving
     the trainer and the generator untouched. Covering only those two would
     leave the hash blind to the constants that pick the data.
@@ -55,9 +55,9 @@ def build(corrupt_fraction=0.0, config=None):
     """Train one model, memoized on its inputs.
 
     The same model is rebuilt many times across a sweep, and training it is
-    what a sweep spends its time on. The cache is keyed on everything that
-    decides the weights, so a hit is the same object the caller would have
-    got. Nothing downstream writes to what it is handed: the fleet reads
+    what a sweep spends its time on. The cache is keyed on the two
+    arguments; the training and corruption seeds are module constants, so
+    with them fixed a hit is the same object the caller would have got. Nothing downstream writes to what it is handed: the fleet reads
     weights, the registry stores them, and the rebuilds in M4 train on the
     rows without modifying them.
 
@@ -97,7 +97,9 @@ def fit_on_full_windows(fleet, monitor, n_robots, want, tick):
     standard deviation and loosens the alert threshold. The baseline has to
     describe the fleet the monitor will actually watch.
 
-    Returns the windows fitted on, or None if the fleet never fills one.
+    Returns the windows fitted on: `want` full windows in a row, a partial
+    window starting the count again. Returns None if that run of `want` does
+    not arrive within 100000 ticks.
     """
     from fleet.robot import WINDOW
     full = n_robots * WINDOW

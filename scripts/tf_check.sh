@@ -10,16 +10,14 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="hashicorp/terraform@sha256:18f9986038bbaf02cf49db9c09261c778161c51dcc7fb7e355ae8938459428cd"  # terraform 1.9.8
 
-# --user: the container writes into your working tree. `init` can create
-# `.terraform.lock.hcl`, and a container running as root would leave it owned
-# by root. Running as the invoking user keeps the artifacts theirs. The
-# provider cache goes in a scratch directory, not in your tree. `init` writes
-# `.terraform/`, provider binaries and a module manifest, into whatever
-# directory it runs in. It is a host directory and not a path inside the
-# container, because `init` and `validate` are SEPARATE `docker run`
-# invocations: a container-local TF_DATA_DIR is discarded with the first
-# container and `validate` would then report "This module is not yet
-# installed".
+# --user: whatever the container writes, it writes as the invoking user, so
+# nothing it leaves behind is owned by root. The provider cache goes in a
+# scratch directory, not in your tree. `init` writes `.terraform/`, provider
+# binaries and a module manifest, into whatever directory it runs in. It is a
+# host directory and not a path inside the container, because `init` and
+# `validate` are SEPARATE `docker run` invocations: a container-local
+# TF_DATA_DIR is discarded with the first container and `validate` would then
+# report "This module is not yet installed".
 TFDATA="$(mktemp -d)"
 cleanup() { rm -rf "$TFDATA"; }
 trap cleanup EXIT

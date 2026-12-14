@@ -6,7 +6,9 @@ Source, tests, generated results and infrastructure definitions. Nothing else.
 
 The data is generated from a seed. There is no corpus, no images, no recorded
 sensor data and no third-party dataset. Nothing here describes a real
-warehouse, a real robot or a real person.
+warehouse, a real robot or a real person. A test holds the tree to those kinds
+of file, by name, place and text encoding; it does not read what a source file
+means, so a table of recorded data written out as source would pass it.
 
 ## Credentials
 
@@ -14,22 +16,64 @@ There are none, and none are needed. The offline tier runs with no cloud
 account, no API key and no network. Nothing in this repository reads a
 credential, and no code path can spend money.
 
-That sentence is enforced in two halves with two different scopes, and this
-paragraph is exact about which is which. `scripts/capability_scan.py` refuses
-the credential-bearing capabilities (the environment, the network, the
-subprocess) across the modules on the reproduction path, and it resolves every
-name to the binding it actually reaches rather than to the way it is spelled,
-so an alias, a reflected lookup through `sys.modules` and an attribute reached
-by string all fail it. The environment half is wider than the path:
-`test_nothing_in_the_repository_reads_the_environment` walks every `.py` in
-the tree outside `.venv` and `.git`, because a checker a reader is told to run
-is not on the reproduction path, and a credential read placed in one would
-otherwise pass every other gate.
+That sentence is backed by two checks with different scopes and different
+strengths, and this paragraph is exact about which is which.
+`scripts/capability_scan.py` refuses the credential-bearing capabilities (the
+environment, the network, the subprocess) across the modules on the
+reproduction path. It resolves a name to the binding it reaches rather than to
+the way it is spelled, in the forms its tests show: an alias, a reflected
+lookup through `sys.modules` and an attribute reached by string all fail it.
+It is a scan of the source, and what it claims is what its tests show: it
+refuses each evasion its test lists (the test is named on its own row of
+[CLAIMS.md](CLAIMS.md)), and passes the clean module the test shows. A
+spelling no test shows is outside the claim, whether or not the scan happens
+to refuse it; Python can build a path or a name in more ways than a scan of
+its source can follow.
 
-What is NOT mechanically refused is a credential read from a FILE by something
-off the reproduction path, such as `~/.aws/credentials` opened by a checker.
-Nothing here does that, and no check here would stop it. The sentence above is
-true of this tree; only its first half is enforced tree-wide.
+Among the paths it reads are a string constant that starts with `/` or `~` or
+climbs with `..`, and a path constructor handed anything but a constant, a
+name or an attribute; a path held in a variable or joined on with `/` from a
+computed value is not followed. Each file `common.build()` and
+`common.write()` read through `Path.read_bytes` or `Path.read_text` is watched
+at run time and must be inside the repository. The environment check is wider
+than the path and weaker:
+`test_nothing_in_the_repository_reads_the_environment` walks every `.py` in
+the tree outside the top-level `.venv`, `.git` and `.results_rebuild*`
+folders, because a checker a reader is told to run is not on the reproduction
+path. It is a lint over each file's syntax, not a proof, and the next
+paragraph says where it stops. Both read a file as its UTF-8 text and refuse
+one whose coding cookie makes Python read another program from its bytes.
+
+What is NOT mechanically refused is a credential read from a FILE or through
+another PROCESS by something off the reproduction path: `~/.aws/credentials`
+opened by a checker, the environment read back as the file
+`/proc/self/environ`, or a checker running `printenv`. Nor is every read in
+the process. The walk is a deny list, and what it claims is what its lists
+and its tests show:
+
+- it holds a list of the accessors that read the environment, a list of the
+  computed lookups the tree makes itself (by file, function and expression,
+  with the number of times each occurs), and a list of every module the tree
+  imports from outside its own packages with the attributes it may read on
+  each;
+- it refuses the spellings of a read that its tests show, and passes the
+  legitimate lines they show. Each of those tests is named on its own row of
+  [CLAIMS.md](CLAIMS.md), and each row says what its test shows.
+
+A spelling no test shows is outside the claim, whether or not the walk
+happens to refuse it. Python's reflection is open-ended, and the walk does
+not try to close it. On the reproduction path the guarantee is
+`capability_scan.py`'s, and the published figures are held by
+`scripts/run_all.py --check`, which rebuilds `results/` and compares it byte
+for byte with the shipped files. The walk does not follow a path or a command
+line either, nor a library function that consults a setting of its own, such
+as `tempfile` reading `TMPDIR`. The tree uses each of these for its own work
+(among them `tempfile.mkdtemp`, `zoneinfo`, `astimezone` and `shutil.which` in
+the tests, `git`, `docker` and child `pytest` runs in the tests, the scan
+script and the mutation suite), none of those uses is written to read a
+credential, and no check here would stop one that did. So "nothing in this
+repository reads a credential" is true of this tree; it is enforced on the
+reproduction path, and off it the walk refuses the spellings its tests show.
 
 The Terraform under `terraform/` describes AWS resources and would need
 credentials to apply. It has never been applied. `scripts/tf_check.sh` runs
@@ -55,8 +99,8 @@ trainer with it.
 ## The deliberately over-permissive IAM role
 
 `terraform/modules/identity` can create a role with broad write access to the
-registry and audit tables. It exists so that M5 has a real ungated path to
-measure, and it is off by default behind `create_overpermissive_role`. A stack
+registry and audit tables. It is the ungated path M5 models in the simulator,
+and it is off by default behind `create_overpermissive_role`. A stack
 that leaves it enabled is misconfigured. Naming it here beats leaving it to be
 discovered.
 
@@ -88,6 +132,14 @@ CRITICAL and HIGH, over four single changes to this tree, each made alone.
 | the trainer role gains write access to `approved_by` | no |
 | `create_overpermissive_role` defaulted to true | no |
 
+The table is a reading, taken 2026-11-13 with the checks built into the pinned
+image, each change made alone on a copy of the tree: the open endpoint raises
+AWS-0040 and AWS-0041 at CRITICAL, the writable root filesystem raises KSV-0014
+at HIGH, and the other two raise nothing at CRITICAL or HIGH. No report of
+those four runs is kept in this repository and no test re-runs them, so the
+table and these identifiers are an account of that run, not a reading a
+reader can check here.
+
 The two it catches are misconfigurations in general. The two it misses are
 configurations that are only wrong because this repository says they are. One
 is a role gaining a permission the comment above it says it cannot have, and
@@ -101,7 +153,7 @@ disappears while the configuration stays, which would leave a check enforcing
 something the repository no longer claims. It reads definitions and needs no
 credentials, because nothing here has been applied.
 
-`scripts/check_infra_claims.py` holds 56 invariants. THE COUNT IS PUBLISHED
+`scripts/check_infra_claims.py` holds 62 invariants. THE COUNT IS PUBLISHED
 HERE BECAUSE A DELETED INVARIANT IS OTHERWISE SILENT: the checker reports how
 many claims it ran, and a run that checks one fewer looks exactly like a run
 that checks them all. Removing one now makes this sentence false.
@@ -117,9 +169,13 @@ seccomp profile.
 
 No override file replaces a definition and no variable file is auto-loaded, so
 the configuration each check reads is the configuration terraform loads.
+No argument in the stack branches or compares except the lines the checker
+lists, so an argument a check reads as text is not a condition whose other
+branch terraform could take.
 
-Both are pinned whole by content, so anything that makes either run something
-else changes the bytes this claim holds. A word-match refusing `source`, `.`
+The two scripts that run containers, `scripts/tf_check.sh` and
+`scripts/security_scan.sh`, are pinned whole by content, so anything that
+makes either run something else changes the bytes this claim holds. A word-match refusing `source`, `.`
 and `eval` sits beside that hash because it names the defect when it fires,
 and because quote and backslash removal happen after the shell has decided
 where a word begins, so a pattern over the text cannot see every spelling the
@@ -138,11 +194,12 @@ parsed here, so an invariant requires that there is none and does not guess at
 one.
 
 The scanner is not one of the gates. It needs Docker, which a clone is not
-asked for, and a reader without Docker cannot run it. CI runs it at CRITICAL,
+asked for, and a reader without Docker cannot run it. CI runs its trivy half at CRITICAL,
 HIGH and MEDIUM as a second line of defense. The clean tree has no MEDIUM
 findings, so the floor is free here, and it catches the unconfined profile
-above and the suspended versioning described below. The floor is not LOW
-because the clean tree trips there on the two findings accepted below.
+above and suspended bucket versioning (AWS-0090, named in the trivy step's
+comment in `ci.yml`). The floor is not LOW because the clean tree trips there
+on the two findings accepted below.
 
 ### Findings accepted rather than fixed
 
@@ -162,7 +219,8 @@ exists for an afternoon.
 AWS-0089, no S3 access logging. Access logging needs a second bucket, which
 then wants its own logging. The artifacts bucket is versioned and encrypted
 with a customer managed key, and the audit trail this repository actually
-measures is the hash-chained log in DynamoDB.
+measures is the hash-chained in-memory log in `registry/audit.py`; no code
+here writes the DynamoDB audit table.
 
 ### Bandit
 
@@ -170,9 +228,9 @@ Bandit 1.9.4, the image digest pinned in `scripts/security_scan.sh`. A count of
 findings is a function of the tree and of the tool, so it expires on the next
 edit to either and both are named here.
 
-Bandit reports 840 findings, all low, none medium and none high. 828 are B101,
-the use of `assert` in the test suite, which is how pytest works. The other 12
-are not asserts. Three are B311, `random` not being suitable for cryptography.
+Bandit reports 1517 findings, all low, none medium and none high. 1504 are B101,
+the use of `assert` in the test suite, which is how pytest works. The other 13
+are not asserts. Four are B311, `random` not being suitable for cryptography.
 That is correct and not applicable: `random` is used here for seeded,
 reproducible simulation, and reproducibility is the property the tests assert.
 Six are B603 with one B404, `subprocess` with a fixed argument list and no
@@ -180,13 +238,20 @@ shell, and ALL SIX ARE IN THE MUTATION SUITE: four launches of pytest, which
 is how it applies a mutant, plus the `git rev-parse` and `git status` it uses
 to refuse a dirty tree.
 
-THE TEST SUITE LAUNCHES ONE PROCESS BANDIT DOES NOT COUNT:
-`test_the_dirty_tree_argv_is_one_git_actually_accepts` hands the sweep's own
-`git status` command line to git, through the mutation module's `subprocess`
-handle, to prove git accepts it, and it is skipped where there is no `.git`.
-No test asks git about the checkout: that cannot pass in the one-commit copy
-this repository's own sweep recipe creates, so the document gates compare
-prose against captured blocks instead. Two are B607, starting a process by a
+THE TEST SUITE LAUNCHES PROCESSES BANDIT DOES NOT COUNT, FROM TWO TESTS:
+`test_the_dirty_tree_argv_is_one_git_actually_accepts` runs `git init` for a
+throwaway repository and then hands the sweep's own `git status` command line
+to git, both through the mutation module's `subprocess` handle, to prove git
+accepts it; its own code skips it only where git is not installed.
+`test_the_security_scan_reads_the_tree_and_lets_nothing_exempt_a_finding`
+runs `/bin/bash` on copies of the scan script through the same handle, with a
+`docker` that only fails, to prove the script refuses to start beside a file
+that would exempt a gitleaks finding, or while a path in the tree or the
+history has a name gitleaks' default config exempts; for the history case it
+also runs `git` to build a throwaway repository.
+Asking git about the checkout cannot pass in the one-commit copy this
+repository's own sweep recipe creates, so the document gates compare prose
+against captured blocks instead. Two are B607, starting a process by a
 partial path, and they are those two git commands: resolving `git` on PATH is
 the intended behavior on any machine that has it.
 
@@ -201,16 +266,17 @@ cannot name a digest the scanner does not run. Re-capture it with
 
 ```
 BANDIT=$(grep -oP '^BANDIT="\K[^"]+' scripts/security_scan.sh)
-docker run --rm -v "$PWD:/src" "$BANDIT" -r /src -x /src/.venv,/src/.git -f json \
+docker run --rm -v "$PWD:/src:ro" "$BANDIT" -r /src -x /src/.venv,/src/.git -f json \
   > /tmp/bandit.json
 python3 scripts/capture_bandit.py /tmp/bandit.json
 ```
 
-THIS READING IS FROM THE PINNED IMAGE, STAMPED 2026-10-20 BY BANDIT, and the
+THIS READING IS FROM THE PINNED IMAGE, STAMPED 2026-12-13 BY BANDIT, and the
 stamp is copied from the tool's own `generated_at` rather than typed. THAT
 STAMP IS UTC, so it CAN name a later day than the one the run happened on
-locally: any capture taken after 19:00 Central is stamped tomorrow.
-2026-10-20T16:34:08Z is 11:34 Central on 2026-10-20. The local time is derived
+locally: any capture taken after 19:00 Central (18:00 in standard time) is
+stamped tomorrow.
+2026-12-13T16:28:26Z is 10:28 Central on 2026-12-13. The local time is derived
 from the stamp, and gated.
 
 WHAT THE GATE DOES AND WHAT IT CANNOT DO, stated together because the second
@@ -242,10 +308,12 @@ than as a check.
 WHAT THOSE COUNTS CANNOT SEE IS A RULE THAT HAS NEVER FIRED. They re-derive
 the five rules this tree currently raises; a construct raising a sixth is
 invisible to them by construction. The severity half of the sentence above is
-what matters, so the two constructs that would raise a finding above LOW are
-held separately: no module uses a hash outside the measured set, and the ECR
-repository scans on push. A rule category nobody has thought of is still only
-caught by running the tool, and that is why the figures are a reading.
+what matters, and two constructs this tree would otherwise use are held
+separately: no module uses a hash outside the measured set, which bandit rates
+HIGH, and the ECR repository scans on push, whose absence trivy rates HIGH.
+They are examples, not the list. A construct of a kind nobody has thought of
+is still only caught by running the tool, and that is why the figures are a
+reading.
 
 ### Trivy and gitleaks
 
@@ -256,21 +324,33 @@ image read out of `scripts/security_scan.sh` rather than typed. Re-capture with
 
 ```
 TRIVY=$(grep -oP '^TRIVY="\K[^"]+' scripts/security_scan.sh)
-docker run --rm -v "$PWD:/src" -v /tmp/out:/out "$TRIVY" \
-  config /src --quiet --format json --output /out/trivy.json
+docker run --rm -v "$PWD:/src:ro" -v /tmp/out:/out "$TRIVY" \
+  config /src --quiet --skip-check-update --format json --output /out/trivy.json
 python3 scripts/capture_scan.py trivy /tmp/out/trivy.json
 
 GITLEAKS=$(grep -oP '^GITLEAKS="\K[^"]+' scripts/security_scan.sh)
-docker run --rm -v "$PWD:/src" -v /tmp/out:/out "$GITLEAKS" \
-  detect --source=/src --no-banner --redact \
-  --report-format json --report-path /out/gitleaks.json
-python3 scripts/capture_scan.py gitleaks /tmp/out/gitleaks.json
+docker run --rm -v "$PWD:/src:ro" -v /tmp/out:/out "$GITLEAKS" \
+  detect --source=/src --no-banner --redact --ignore-gitleaks-allow \
+  --report-format json --report-path /out/gitleaks_history.json
+MASKS=(); for d in .venv .git terraform/.terraform; do
+  [ -d "$d" ] && MASKS+=(--tmpfs "/src/$d:ro"); done
+docker run --rm -v "$PWD:/src:ro" "${MASKS[@]}" -v /tmp/out:/out "$GITLEAKS" \
+  detect --no-git --source=/src --no-banner --redact --ignore-gitleaks-allow \
+  --report-format json --report-path /out/gitleaks_tree.json
+python3 scripts/capture_scan.py gitleaks /tmp/out/gitleaks_history.json \
+  /tmp/out/gitleaks_tree.json
 ```
+
+These are the two gitleaks passes `scripts/security_scan.sh` runs, the history
+and the working tree, and the reading keeps their counts apart under `passes`.
+Run the script first: it refuses to scan while any file in the tree or the
+history has a name gitleaks' default config exempts, and the recipe does not
+repeat that check.
 
 Trivy reports 2 misconfigurations on the clean tree, both LOW, and none at
 MEDIUM, HIGH or CRITICAL. They are AWS-0017 in `terraform/modules/network`
 and AWS-0089 in `terraform/modules/storage`, the two accepted above. THIS
-READING IS FROM THE PINNED IMAGE, STAMPED 2026-10-20 BY TRIVY, copied from the
+READING IS FROM THE PINNED IMAGE, STAMPED 2026-11-14 BY TRIVY, copied from the
 report's own `CreatedAt`. Gitleaks reports no leaks.
 
 THE TWO TOOLS ARE NOT EQUALLY CHECKABLE AND THE DIFFERENCE IS PUBLISHED RATHER
@@ -314,7 +394,16 @@ runs with a token.
 
 The scanners are pinned for a second reason. The counts above are published as
 figures a reader is invited to reproduce, and a floating tag makes a published
-count a function of the day the scan ran rather than of the tree.
+count a function of the day the scan ran rather than of the tree. Trivy also
+fetches a checks bundle by a moving tag when it runs, unless told not to. The
+runs this tree publishes (the two in `scripts/security_scan.sh`, CI's gate,
+and the capture recipes in this file and in `scripts/capture_scan.py`) each
+pass `--skip-check-update` and apply the checks built into the pinned image.
+The test that holds this reads every line naming trivy in the files
+`_trivy_texts` lists: shell scripts (.sh, .bash, .zsh, .ksh, or a "#!" first
+line), YAML, Markdown, Makefiles, Dockerfiles, .toml, .cfg and .ini files, and
+its scripts' docstrings. A run in Python code, in any other kind of file, or
+one that never names trivy, is outside it.
 
 THE TERRAFORM PROVIDERS ARE PINNED THE SAME WAY AND BY A DIFFERENT MECHANISM.
 `terraform/versions.tf` constrains every provider the configuration uses and
@@ -335,12 +424,20 @@ returns when it has findings, and nothing else. A blanket `|| true` would also
 swallow an image that failed to pull, and a scanner that never started reads
 exactly like a scanner that found nothing.
 
-CI RUNS THE TRIVY HALF AS A GATE. The two critical findings described above
+CI RUNS THE TRIVY HALF AS A GATE. The two changes the table above shows trivy
+catching, the reopened endpoint and the writable root filesystem,
 were fixed once and nothing kept them fixed: `terraform fmt` and `terraform
 validate` both pass on a stack that opens the cluster to the internet again,
 because that is a correctly written resource. Any critical, high or
 medium misconfiguration fails the `terraform` job. Both low findings accepted
-above stay accepted, so the floor sits above them.
+above stay accepted, so the floor sits above them. No file trivy scans tells it to skip a check:
+`scripts/check_infra_claims.py` refuses a `trivy:ignore` or `tfsec:ignore`
+comment in any file of a kind trivy reads, and an ignore list or trivy config
+anywhere in the tree, as `scripts/security_scan.sh` refuses gitleaks' ignore
+files. For a reader who runs the seven commands and not trivy, it also holds
+the storage controls whose absence trivy rates above LOW: the artifacts bucket blocks public access all four ways, both tables keep
+point-in-time recovery, and the image repository's tags are immutable and
+scanned on push.
 
 ## Reporting
 

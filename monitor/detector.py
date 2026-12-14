@@ -45,7 +45,9 @@ class RateMonitor:
         return mu - self.k * sd
 
     def observe(self, window):
-        """Returns True on the window where the alert fires."""
+        """Returns True on each window that ends a run of at least
+        `consecutive` windows below the threshold, so on the window where the
+        alert fires and on each one after it while the run lasts."""
         if window[self.field] < self.threshold():
             self._run += 1
         else:

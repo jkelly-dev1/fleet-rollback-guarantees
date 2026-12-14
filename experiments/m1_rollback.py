@@ -36,7 +36,7 @@ def unmeasured(result):
 
 
 def run(corrupt_fraction=0.40, n_robots=8, poll_every=120, k_sigma=3.0,
-        fleet_seed=900):
+        fleet_seed=900, decide_frames=DECIDE_FRAMES):
     good_w, good_rec, good_m, _ = build()
     bad_w, bad_rec, bad_m, _ = build(corrupt_fraction)
     weights = {"v1": good_w, "v2": bad_w}
@@ -71,7 +71,7 @@ def run(corrupt_fraction=0.40, n_robots=8, poll_every=120, k_sigma=3.0,
     if alert_clock is None:
         return {"unmeasured": NO_ALERT}
 
-    for _ in range(DECIDE_FRAMES):
+    for _ in range(decide_frames):
         fleet.tick(reg, load)
     rollback_clock = fleet.clock
     # Windows completed by now, so a lower bound on what the bad model had
@@ -84,11 +84,9 @@ def run(corrupt_fraction=0.40, n_robots=8, poll_every=120, k_sigma=3.0,
     while not fleet.converged("v1") and fleet.clock - rollback_clock < MAX_FRAMES:
         fleet.tick(reg, load)
     # The same guard the alert loop above has, for the same reason. Both loops
-    # end either on the thing they wait for or on MAX_FRAMES, and only one of
-    # them said which. Without this, a fleet that never converges publishes
-    # `converge: 20000`, the search bound itself, as a measured convergence
-    # time, and no field anywhere says the wait timed out. There is no result
-    # to report in that case, so none is reported.
+    # end either on the thing they wait for or on MAX_FRAMES. A fleet that
+    # never converges has no convergence time to report, so none is reported,
+    # rather than MAX_FRAMES, the search bound itself, standing in for one.
     if not fleet.converged("v1"):
         return {"unmeasured": NO_CONVERGE}
     converged_clock = fleet.clock
@@ -105,7 +103,7 @@ def run(corrupt_fraction=0.40, n_robots=8, poll_every=120, k_sigma=3.0,
         "inputs": {"corrupt_fraction": corrupt_fraction, "n_robots": n_robots,
                    "poll_every": poll_every, "k_sigma": k_sigma,
                    "fleet_seed": fleet_seed,
-                   "window_frames": WINDOW, "decide_frames": DECIDE_FRAMES,
+                   "window_frames": WINDOW, "decide_frames": decide_frames,
                    # The bound the alert loop gives up at. A cell that never
                    # alerted is a cell that ran to THIS, and the prose that
                    # describes such a cell should be able to name it from the
@@ -144,7 +142,7 @@ def sweep_fleet_sizes(sizes=(2, 4, 8, 16), fleet_seed=900):
     number reads as a property of the system. It is a property of this fleet
     size, so the sweep ships beside it.
 
-    The sweep is run twice, on two fleet seeds. Where the ratio crosses one is
+    full() runs the sweep twice, on two fleet seeds. Where the ratio crosses one is
     the sentence a reader takes away, and one seed cannot tell whether that
     crossing is a property of the fleet size or of the draw.
     """
@@ -166,11 +164,9 @@ def sweep_fleet_sizes(sizes=(2, 4, 8, 16), fleet_seed=900):
                      "converge": w["converge"],
                      "ratio": r["detect_over_converge_ratio"],
                      "detect_dominates": w["detect"] > w["converge"],
-                     # What the row cost, not just how long it took. With
-                     # the column, a reader can see that the cost is
-                     # fleet size times poll interval from four robots up and
-                     # is three intervals' worth at two, because detect and
-                     # decide together overrun one interval there.
+                     # What the row cost, not just how long it took: the
+                     # frames the fleet spent on the bad model, which the
+                     # README reads against fleet size times poll interval.
                      "fleet_frames_on_bad_model":
                          r["fleet_frames_on_bad_model"],
                      "frames_per_robot_interval": round(
@@ -292,6 +288,26 @@ def severity_sweep(sizes=(2, 4, 8, 16), severities=SEVERITIES):
     return rows
 
 
+# The decide constant, twenty frames either side of the policy value.
+DECIDE_SWEEP = (30, 50, 70)
+
+
+def sweep_decide(decides=DECIDE_SWEEP):
+    """Fleet frames on the bad model at each decide constant, headline
+    configuration otherwise. A row that could not be measured carries its
+    reason in place of figures."""
+    rows = []
+    for d in decides:
+        r = run(decide_frames=d)
+        if unmeasured(r):
+            rows.append({"decide_frames": d, "unmeasured": r["unmeasured"]})
+            continue
+        rows.append({"decide_frames": d,
+                     "fleet_frames_on_bad_model": r["fleet_frames_on_bad_model"],
+                     "unmeasured": None})
+    return rows
+
+
 def full():
     """The complete M1 result. Every caller goes through here.
 
@@ -307,6 +323,7 @@ def full():
     out["severity_sweep"] = severity_sweep()
     out["severity_blank_cells_across_seeds"] = blank_cells_across_seeds()
     out["poll_interval_sweep"] = sweep_poll_intervals()
+    out["decide_sweep"] = sweep_decide()
     return out
 
 

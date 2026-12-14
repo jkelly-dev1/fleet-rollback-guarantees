@@ -55,7 +55,10 @@ def _fleet_seed(trial, base=SEED_BASE):
 
 def _trial(good_w, cand_w, n_robots, fleet_seed, k_sigma, poll_every=120,
            field="person_rate", person_drift=0.0):
-    """Returns frames-to-alert, or None if no alert inside the watch window."""
+    """Returns frames-to-alert, or None if no alert inside the watch window.
+
+    A fleet whose baseline never forms raises ValueError: it is not a trial,
+    so it is not counted as one that stayed silent."""
     weights = {"v1": good_w, "v2": cand_w}
     reg, _ = new_registry()
     reg.models["v1"] = {"weights": good_w, "lineage": {}}
@@ -67,7 +70,7 @@ def _trial(good_w, cand_w, n_robots, fleet_seed, k_sigma, poll_every=120,
     load = lambda v: weights[v]
     if fit_on_full_windows(fleet, mon, n_robots, BASELINE_WINDOWS,
                            lambda: fleet.tick(reg, load)) is None:
-        return None
+        raise ValueError("the baseline never formed, so this is not a trial")
     reg.models["v2"] = {"weights": cand_w, "lineage": {}}
     reg.approvals["v2"] = "test"
     reg.desired = "v2"
@@ -283,8 +286,8 @@ def drift_check(k_sigma=3.0, drifts=DRIFTS):
 def reseed_check(k_sigma=3.0):
     """Both published claims about reseeding, re-run on other fleet seeds.
 
-    The false alarm rate is one alert in 48 trials, and a rate that small is
-    a count. Whether it belongs to the monitor or to the draw is a question
+    The false alarm rate is zero alerts in 48 trials at the published seeds,
+    and a rate that small is a count. Whether it belongs to the monitor or to the draw is a question
     one seed cannot answer. The same goes for the sentence that the climb
     with fleet size survives a reseed while the exact figures move: both are
     checked here against other seeds.
@@ -374,6 +377,9 @@ def run(k_sigma=3.0):
     reseeds = reseed_check(k_sigma)
     sensitivity = sensitivity_sweep()
     drift = drift_check(k_sigma)
+    dominating = dominating_thresholds(sensitivity, k_sigma)
+    # The negative drifts only: a rising person rate cannot false-alarm.
+    falling = tuple(d for d in DRIFTS if d < 0)
     return {
         "k_sigma": k_sigma, "trials_per_cell": TRIALS,
         "null_deploy_is_the_baseline_model": null_shas == {baseline_sha},
@@ -386,8 +392,9 @@ def run(k_sigma=3.0):
         "reseeds": reseeds,
         "sensitivity": sensitivity,
         "drift": drift,
-        "thresholds_dominating_the_published_one":
-            dominating_thresholds(sensitivity, k_sigma),
+        "thresholds_dominating_the_published_one": dominating,
+        "drift_at_dominating_thresholds": {
+            str(k): drift_check(k, falling) for k in dominating},
         "reseeds_with_no_false_alarm":
             "%d of %d" % (sum(1 for r in reseeds if r["null_alerts"] == 0),
                           len(reseeds)),
@@ -403,17 +410,14 @@ def report(out):
 
     Separated from `__main__` so a test can render it without re-running the
     experiment. `run()` draws TWO 336-trial grids, the deployable monitor and
-    the oracle sweep, plus three reseeds, four sensitivity thresholds and
-    five drift levels, 1584 trials in all, and takes about 190-210 s
-    depending on what else the machine is doing. The other five experiments
-    cost between a tenth of a second and twenty: m3 and m5 are effectively
-    instant, m1, m4 and m6 are ten to fourteen. "About ten" is an average and
-    not a description of any one of them. Adding M2 on the other five's terms
-    would roughly triple the suite, so its capture test renders THIS function
+    the oracle sweep, plus three reseeds, four sensitivity thresholds, five
+    drift levels and two more at each dominating threshold, and is the
+    slowest experiment by several times. Re-running it in the suite would
+    multiply the suite's time, so its capture test renders THIS function
     from the published results file instead. What that leaves unproved, said
     here rather than left to be found: that `results/m2_monitoring.json` is
-    what `run()` computes. CI holds that, and not by the name you would
-    expect: `.github/workflows/ci.yml` runs `scripts/run_all.py` in its
+    what `run()` computes. CI holds that through the rewrite mode, not
+    through `--check`: `.github/workflows/ci.yml` runs `scripts/run_all.py` in its
     REWRITE mode and then fails the job if `git status --porcelain` prints
     anything for `results/`. The string `--check` appears nowhere in that
     workflow. `run_all.py --check` is the same comparison run by hand, and it

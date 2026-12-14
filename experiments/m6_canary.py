@@ -19,7 +19,8 @@ makes it a canary rather than a slower rollout, for a fixed soak. If it
 alerts, the deploy is rolled back and the regression never reaches the other
 robots. If the soak ends without an alert the candidate is promoted to the
 whole fleet, and the full fleet runs it until the monitor that watches the
-full fleet alerts, or until the search bound.
+full fleet alerts, or until the watch ends, WATCH_WINDOWS windows after
+the promotion.
 
 Every alert is followed by M1's DECIDE STEP, in both phases: the fleet runs
 on for `m1_rollback.DECIDE_FRAMES` frames before the rollback is issued, so
@@ -46,9 +47,9 @@ WATCH_WINDOWS = 24         # how long the full fleet is watched after promotion
 MAX_FRAMES = 20000
 SEVERITIES = (0.10, 0.20, 0.40)
 
-# Two baselines can fail and they are not the same fact. Both sites returned
-# the canary string, so a full-fleet fit that never filled reported itself as
-# a canary that never filled.
+# Two baselines can fail and they are not the same fact, so each site carries
+# its own reason: a full-fleet fit that never filled is not reported as a
+# canary that never filled.
 NO_BASELINE_FLEET = "the monitor's baseline never formed on the full fleet"
 NO_BASELINE = "the monitor's baseline never formed on the canary"
 # The bound named here is the one the search uses. `MAX_FRAMES` (20000) bounds
@@ -69,12 +70,10 @@ def _canary_ids(c):
     different phase set and a different episode set. Fixing the subset does
     not make the sizes comparable; it only makes the grid reproducible.
 
-    What that costs. Running the whole grid under three equally arbitrary
-    fixed rules, first c, last c, every other, gives 22, 22 and 20 of 36
-    caught, and `catch_rises_with_canary_size` comes out false, TRUE and TRUE.
-    The published boolean is a property of which robots were chosen. The
-    README's reading, that the size axis is inside the noise at this grid, is
-    what survives all three, and is the only claim made from it.
+    `catch_rises_with_canary_size` is therefore a property of which robots
+    were chosen: other equally arbitrary fixed rules (last c, every other) can
+    give it the other value. The README's reading, that the size axis is
+    inside the noise at this grid, is the only claim made from it.
     """
     return set(range(c))
 
@@ -218,13 +217,13 @@ def grid(sizes=CANARY_SIZES, severities=SEVERITIES, seeds=CANARY_SEEDS):
         for c in sizes:
             at_seed = [run(c, corrupt_fraction=f, fleet_seed=s) for s in seeds]
             # A soak that ended without an alert is a trial the canary did not
-            # catch, not a trial nobody could judge. Both reasons were
-            # excluded from `measured`, and they are not the same fact:
+            # catch, not a trial nobody could judge, so NO_ALERT is counted
+            # in `measured` and NO_BASELINE is not. They are not the same fact:
             # NO_BASELINE means the monitor never formed and nothing was ever
             # watched, while NO_ALERT means the canary monitor watched the
             # whole soak without alerting, the candidate was promoted, and the
             # FULL-FLEET monitor then did not alert inside its window either.
-            # Dropping the second from the denominator inflates the headline:
+            # Dropping the second from the denominator would inflate the headline:
             # a grid with silent soaks would report every judged trial caught.
             # A rollback that never converged was judged too: the trial says
             # where it was caught, and only its cost is unknown.

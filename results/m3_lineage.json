@@ -385,7 +385,8 @@
       "code_sha": false,
       "artifact_sha": false
     },
-    "config_edit_survived": true
+    "config_edit_survived": true,
+    "dataset_replaced": true
   },
   "summary": {
     "tamper_caught_when_sha_not_recomputed": "8 of 8",
