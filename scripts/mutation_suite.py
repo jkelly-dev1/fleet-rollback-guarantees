@@ -1511,8 +1511,8 @@ MUTATIONS = [
     {
         "name": "the state reader reads a function's dictionary of any type",
         "file": 'tests/test_experiments.py',
-        "find": '                _held_by(_own_dictionary(vars(value)), seen),\n',
-        "replace": '                _held_by(dict(vars(value)), seen),\n',
+        "find": '                _held_by({k: v for k, v in _own_dictionary(vars(value)).items()\n',
+        "replace": '                _held_by({k: v for k, v in dict(vars(value)).items()\n',
         "test": 'tests/test_experiments.py::test_the_module_state_walk_sees_dunders_defaults_closures_and_nested_classes',
     },
     {
@@ -3039,7 +3039,7 @@ MUTATIONS = [
         # in standard time) is stamped tomorrow, so the test accepts either calendar date of the
         # same instant and does not match a string. The status file is named
         # by the local date, a different clock.
-        "find": "Captured 2026-12-13 on Linux",
+        "find": "Captured 2026-12-15 on Linux",
         "replace": "Captured 2026-10-02 on Linux",
         "test": "tests/test_experiments.py::test_the_sample_run_header_dates_the_capture_it_describes",
     },
@@ -3534,7 +3534,7 @@ MUTATIONS = [
     {
         'name': 'the published loc stops being the size of the tree',
         'file': 'security/bandit_reading.json',
-        'find': '"loc": 33726,',
+        'find': '"loc": 33727,',
         'replace': '"loc": 13576,',
         'test': 'tests/test_experiments.py::test_the_published_loc_is_the_size_of_the_tree_it_claims_to_be',
     },

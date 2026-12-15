@@ -3308,7 +3308,9 @@ def _held_by(value, seen=None):
                  if p.default is not p.empty],
                 _held_by(inspect.get_annotations(value), seen),
                 _held_by(getattr(value, "__type_params__", ()), seen),
-                _held_by(_own_dictionary(vars(value)), seen),
+                # Type parameters are read once, on the line above, on every version.
+                _held_by({k: v for k, v in _own_dictionary(vars(value)).items()
+                          if k != "__type_params__"}, seen),
                 _held_by(dict(inspect.getclosurevars(value).nonlocals), seen))
     if isinstance(value, type):
         if type(value) is not type:

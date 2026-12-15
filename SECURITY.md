@@ -271,12 +271,12 @@ docker run --rm -v "$PWD:/src:ro" "$BANDIT" -r /src -x /src/.venv,/src/.git -f j
 python3 scripts/capture_bandit.py /tmp/bandit.json
 ```
 
-THIS READING IS FROM THE PINNED IMAGE, STAMPED 2026-12-14 BY BANDIT, and the
+THIS READING IS FROM THE PINNED IMAGE, STAMPED 2026-12-15 BY BANDIT, and the
 stamp is copied from the tool's own `generated_at` rather than typed. THAT
 STAMP IS UTC, so it CAN name a later day than the one the run happened on
 locally: any capture taken after 19:00 Central (18:00 in standard time) is
 stamped tomorrow.
-2026-12-14T02:22:18Z is 20:22 Central on 2026-12-13. The local time is derived
+2026-12-15T01:37:00Z is 19:37 Central on 2026-12-14. The local time is derived
 from the stamp, and gated.
 
 WHAT THE GATE DOES AND WHAT IT CANNOT DO, stated together because the second

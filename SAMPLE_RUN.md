@@ -1,6 +1,6 @@
 # SAMPLE_RUN
 
-Captured 2026-12-13 on Linux, CPython 3.13.16. Every command below was run exactly as
+Captured 2026-12-15 on Linux, CPython 3.13.16. Every command below was run exactly as
 it appears in README.md (M2 to M7 in the form README.md gives for M1), and every block below is that command's own output
 with terminal color codes stripped, except the one condensed block named in
 the next paragraph.
@@ -64,7 +64,7 @@ $ PYTHONPATH=. python3 -m pytest tests/ -q
 ........................................................................ [ 68%]
 ........................................................................ [ 86%]
 ..........................................................               [100%]
-418 passed in 630.28s (0:10:30)
+418 passed in 855.69s (0:14:15)
 ```
 
 ## The mutation suite
@@ -1763,14 +1763,14 @@ See https://avd.aquasec.com/misconfig/aws-0089
 
 
 == gitleaks: secrets in the history ==
-1:20AM INF 1 commits scanned.
-1:20AM INF scanned ~1375653 bytes (1.38 MB) in 1.14s
-1:20AM INF no leaks found
+1:54AM INF 3 commits scanned.
+1:54AM INF scanned ~2777810 bytes (2.78 MB) in 2.18s
+1:54AM INF no leaks found
 == gitleaks: secrets in the working tree ==
-1:20AM INF scanned ~3949262 bytes (3.95 MB) in 1.09s
-1:20AM INF no leaks found
+1:54AM INF scanned ~4129190 bytes (4.13 MB) in 1.54s
+1:54AM INF no leaks found
 == bandit: python ==
-33726 lines of code scanned.
+33727 lines of code scanned.
 Total issues by severity: low 1518, medium 0, high 0.
 By test: B101 x1505, B311 x4, B404 x1, B603 x6, B607 x2.
 These three lines are counted from security/bandit_reading.json, the reading
